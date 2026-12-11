@@ -112,6 +112,54 @@ impl Ragdoll {
         ragdoll
     }
 
+    /// Builds the body standing at `feet`, facing `yaw` radians about Y (0 faces +Z), already moving at `velocity`.
+    pub fn spawn_facing(physics: &mut Physics, feet: Vec3, yaw: f32, velocity: Vec3) -> Self {
+        let r = Self::spawn(physics, feet);
+        let q = Quat::from_rotation_y(yaw);
+        for p in &r.parts {
+            let b = &mut physics.world.bodies[p.body];
+            let t = feet + q * (b.translation() - feet);
+            let rot = q * *b.rotation();
+            b.set_position(Pose::from_parts(t, rot), true);
+            b.set_linvel(velocity, true);
+        }
+        r
+    }
+
+    /// Puts every part's collider in the given collision groups.
+    pub fn set_groups(&self, physics: &mut Physics, groups: InteractionGroups) {
+        for p in &self.parts {
+            let colliders: Vec<_> = physics.world.bodies[p.body].colliders().to_vec();
+            for c in colliders {
+                if let Some(c) = physics.world.colliders.get_mut(c) {
+                    c.set_collision_groups(groups);
+                }
+            }
+        }
+    }
+
+    /// Removes the body and its joints from the world.
+    pub fn despawn(self, physics: &mut Physics) {
+        for (j, _, _) in &self.joints {
+            physics.world.remove_impulse_joint(*j);
+        }
+        for p in &self.parts {
+            physics.world.remove_body_with_colliders(p.body, true);
+        }
+    }
+
+    /// Where the pelvis is and how fast the body moves on average.
+    pub fn center(&self, physics: &Physics) -> Vec3 {
+        self.parts.first().map(|p| physics.pose(p.body).0).unwrap_or(Vec3::ZERO)
+    }
+
+    pub fn mean_velocity(&self, physics: &Physics) -> Vec3 {
+        if self.parts.is_empty() {
+            return Vec3::ZERO;
+        }
+        self.parts.iter().map(|p| physics.velocity(p.body)).sum::<Vec3>() / self.parts.len() as f32
+    }
+
     /// Muscle tone, 0 (limp) to 1 (holds its pose against gravity's pull on the limbs).
     pub fn set_strength(&mut self, physics: &mut Physics, strength: f32) {
         self.strength = strength.clamp(0.0, 1.0);

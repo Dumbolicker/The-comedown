@@ -60,11 +60,17 @@ impl Physics {
 
     /// Runs one fixed step and collects the impacts it produced.
     pub fn step(&mut self) {
+        self.step_dt(DT);
+    }
+
+    /// Runs one step of `dt` seconds (slow motion uses a shorter step, so motion stays smooth).
+    pub fn step_dt(&mut self, dt: f32) {
+        self.world.integration_parameters.dt = dt.clamp(1.0e-4, 1.0 / 30.0);
         self.world.step_with_events(&(), &self.events);
-        self.time += DT;
+        self.time += dt;
         self.impacts.clear();
         while let Ok(ev) = self.forces.try_recv() {
-            self.impacts.push(Impact { collider1: ev.collider1, collider2: ev.collider2, impulse: ev.total_force_magnitude * DT });
+            self.impacts.push(Impact { collider1: ev.collider1, collider2: ev.collider2, impulse: ev.total_force_magnitude * dt });
         }
         while self.collisions.try_recv().is_ok() {}
     }
