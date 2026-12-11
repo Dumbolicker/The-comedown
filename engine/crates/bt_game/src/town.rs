@@ -128,6 +128,15 @@ pub struct StructureSpec {
     pub interior: Option<usize>,
 }
 
+/// A doorway the walking grid cuts back open through its wall: the middle of the opening, the direction the wall
+/// runs, and half the opening's width.
+#[derive(Clone, Copy, Debug)]
+pub struct NavDoor {
+    pub mid: Vec3,
+    pub along: Vec3,
+    pub half_w: f32,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Door {
     /// Bottom of the hinge edge.
@@ -183,7 +192,7 @@ pub struct Town {
     pub rings: Vec<Vec<Vec3>>,
     pub cop_spawns: Vec<Vec3>,
     pub nav_blocks: Vec<[f32; 4]>,
-    pub nav_doors: Vec<[f32; 4]>,
+    pub nav_doors: Vec<NavDoor>,
     pub residents: Vec<Vec3>,
     pub signs: Vec<(Vec3, f32)>,
     pub spawn: Vec3,
@@ -436,7 +445,7 @@ impl B {
             color: rgb(*self.rng.pick(&doors)),
         });
         let door_mid = f.p(-hw + door_col as f32 + 0.5, 0.0, -hd);
-        self.t.nav_doors.push([door_mid.x - 0.55, door_mid.z - 0.55, door_mid.x + 0.55, door_mid.z + 0.55]);
+        self.t.nav_doors.push(NavDoor { mid: door_mid, along: f.rot * Vec3::X, half_w: 0.5 });
         let path_len = 2.6;
         self.deco_yaw(
             Shape::Box,
@@ -557,7 +566,7 @@ impl B {
         let hinge = f.p(-hw + door_col as f32, 0.0, -hd);
         self.t.doors.push(Door { hinge, yaw: yaw + ALONG_PX, width: 1.0, height: 2.1, swing: -1.0, glass: false, condemned, color: rgb(0x8a8f94) });
         let dm = f.p(-hw + door_col as f32 + 0.5, 0.0, -hd);
-        self.t.nav_doors.push([dm.x - 0.55, dm.z - 0.55, dm.x + 0.55, dm.z + 0.55]);
+        self.t.nav_doors.push(NavDoor { mid: dm, along: f.rot * Vec3::X, half_w: 0.5 });
         self.deco_yaw(Shape::Box, f.p(-hw + door_col as f32 + 0.5, 0.2, -hd - 0.5), Vec3::new(1.2, 0.4, 0.8), yaw, rgb(0x7d7468), Pattern::Planks);
         for (k, lx, lz, ly) in [
             (PropKind::Couch, 2.5, 1.0, PI),
@@ -757,7 +766,7 @@ impl B {
             color: GLASS_TINT,
         });
         let dm = f.p(-hw + 4.5, 0.0, -hd);
-        self.t.nav_doors.push([dm.x - 0.55, dm.z - 0.55, dm.x + 0.55, dm.z + 0.55]);
+        self.t.nav_doors.push(NavDoor { mid: dm, along: f.rot * Vec3::X, half_w: 0.5 });
         let counter = f.p(1.8, 0.5, 1.4);
         self.solid(counter, Vec3::new(3.0, 1.0, 0.8), PI, rgb(0x6b4f3a), Pattern::Planks, true);
         self.t.shop = f.p(1.8, 0.0, 0.5);
@@ -968,7 +977,7 @@ impl B {
                 color: GLASS_TINT,
             });
         }
-        self.t.nav_doors.push([cx - door_w * 0.5, cz - hd - 0.5, cx + door_w * 0.5, cz - hd + 0.5]);
+        self.t.nav_doors.push(NavDoor { mid: Vec3::new(cx, 0.0, cz - hd), along: Vec3::X, half_w: door_w * 0.5 });
         // reception desk and a couple of chairs
         self.solid(Vec3::new(cx - 2.0, 0.55, cz - 2.0), Vec3::new(3.0, 1.1, 0.8), 0.0, rgb(0x3a3d42), Pattern::Metal, true);
         self.prop(PropKind::Chair, Vec3::new(cx - 2.0, 0.0, cz - 1.2), PI);

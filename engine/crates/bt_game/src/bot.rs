@@ -44,6 +44,8 @@ struct Tally {
 
 struct Brain {
     tally: Tally,
+    /// Each goal it gave up on as stuck: what it was after, how far off, and what the body was pressed against.
+    give_ups: Vec<(&'static str, f32, Vec<String>)>,
     /// Off with `--no-routes`, for comparing against steering straight at everything.
     routes: bool,
     /// Its own copy of the town's nav grid (A* needs scratch space), routes round walls to the goal.
@@ -70,6 +72,7 @@ impl Brain {
     fn new(seed: u64) -> Self {
         Brain {
             tally: Tally::default(),
+            give_ups: Vec::new(),
             routes: true,
             nav: None,
             path: Vec::new(),
@@ -231,6 +234,17 @@ impl Brain {
             self.emit(raw, 0.0, 0.0);
             return;
         }
+        {
+            // the laced fold and the INANIMATE trip hold the player still on purpose: wait them out instead of
+            // pushing on the stick and counting it as stuck
+            let m = app.run.mods();
+            if m.folded || m.object {
+                self.stuck_ref = (me, app.time);
+                self.stuck_n = 0;
+                self.emit(raw, 0.0, 0.0);
+                return;
+            }
+        }
         let mut yaw_to: Option<f32> = None;
         let mut want_move = true;
         match self.goal {
@@ -320,6 +334,34 @@ impl Brain {
                 self.unstick_dir = if self.rand() < 0.5 { -1.0 } else { 1.0 };
                 if self.stuck_n >= 3 {
                     self.tally.gave_up += 1;
+                    let kind = match self.goal {
+                        Goal::Stash(_) => "stash",
+                        Goal::Person(_) => "person",
+                        Goal::Prop(_) => "prop",
+                        Goal::Throw(_) => "throw",
+                        Goal::Fly => "fly",
+                        Goal::Wander(_) => "wander",
+                    };
+                    let gap = self.target(app).map(|g| Vec3::new(g.x - me.x, 0.0, g.z - me.z).length()).unwrap_or(-1.0);
+                    let mut why = touching(app, me);
+                    let m = app.run.mods();
+                    let v = app.player.vel;
+                    why.push(format!(
+                        "[flop {} fold {} object {} frozen {} held {} speed x{:.2} vel {:.1} screen {:?}]",
+                        app.player.flop.is_some(),
+                        m.folded,
+                        m.object,
+                        app.player.frozen_t > 0.0,
+                        app.player.held.is_some(),
+                        m.speed,
+                        Vec3::new(v.x, 0.0, v.z).length(),
+                        app.screen
+                    ));
+                    why.push(format!("at ({:.1}, {:.1}, {:.1}) t={:.1}", me.x, me.y, me.z, app.time));
+                    if let Some(g) = self.target(app) {
+                        why.push(format!("goal at ({:.1}, {:.1}, {:.1})", g.x, g.y, g.z));
+                    }
+                    self.give_ups.push((kind, gap, why));
                     self.path.clear();
                     self.path_for = None;
                     self.blacklist.push((self.goal, app.time + 25.0));
@@ -412,6 +454,30 @@ struct Second {
 
 /// A spot by a building where a blast has someone in the open and someone round the corner at about the same distance.
 /// Returns (blast, exposed feet, sheltered feet, another exposed spot for the player).
+/// What the player's body at `p` is pressed against (a slightly fat capsule): its owner (a prop, panel, door,
+/// person), rubble, the fixed town, or "nothing"; each with the top of its box.
+fn touching(app: &App, p: Vec3) -> Vec<String> {
+    use crate::player::{CENTER_Y, HALF_H, RADIUS};
+    let w = &app.world;
+    let pose = Pose::from_parts(p + Vec3::Y * CENTER_Y, Quat::IDENTITY);
+    let filter = QueryFilter::default().exclude_rigid_body(app.player.body);
+    let mut out = Vec::new();
+    for (h, c) in w.physics.world.intersect_shape(pose, &Capsule::new_y(HALF_H, RADIUS + 0.1), filter) {
+        let body = w.physics.body_of(h);
+        let what = match w.owners.get(&h) {
+            Some(o) => format!("{o:?}"),
+            None if body.is_some_and(|b| w.debris.iter().any(|d| d.body == b)) => "rubble".into(),
+            None if c.parent().is_none_or(|b| w.physics.world.bodies[b].is_fixed()) => "town".into(),
+            None => "other".into(),
+        };
+        out.push(format!("{what} (top {:.2})", c.compute_aabb().maxs.y));
+    }
+    if out.is_empty() {
+        out.push("nothing".into());
+    }
+    out
+}
+
 pub fn blast_corner(w: &crate::world::World) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
     let g0 = w.ground_y(w.town.spawn.x, w.town.spawn.z, w.town.spawn.y + 1.0);
     let flat = |x: f32, z: f32| -> Option<Vec3> {
@@ -712,8 +778,10 @@ pub fn main(args: &[String]) {
             runs += 1;
             app.new_run();
             let tally = brain.tally;
+            let give_ups = std::mem::take(&mut brain.give_ups);
             brain = Brain::new(seed + runs as u64);
             brain.tally = tally;
+            brain.give_ups = give_ups;
             brain.routes = routes;
             prev_stats = app.run.stats.clone();
             last_pos = app.player.pos;
@@ -921,27 +989,7 @@ pub fn main(args: &[String]) {
                         _ => String::new(),
                     };
                     // and what the body is pressed against (a slightly fat capsule): town, props, rubble, walls
-                    let mut touching: Vec<String> = Vec::new();
-                    {
-                        use crate::player::{CENTER_Y, HALF_H, RADIUS};
-                        let w = &app.world;
-                        let pose = Pose::from_parts(p + Vec3::Y * CENTER_Y, Quat::IDENTITY);
-                        let filter = QueryFilter::default().exclude_rigid_body(app.player.body);
-                        for (h, c) in w.physics.world.intersect_shape(pose, &Capsule::new_y(HALF_H, RADIUS + 0.1), filter) {
-                            let body = w.physics.body_of(h);
-                            let what = match w.owners.get(&h) {
-                                Some(o) => format!("{o:?}"),
-                                None if body.is_some_and(|b| w.debris.iter().any(|d| d.body == b)) => "rubble".into(),
-                                None if c.parent().is_none_or(|b| w.physics.world.bodies[b].is_fixed()) => "town".into(),
-                                None => "other".into(),
-                            };
-                            let aabb = c.compute_aabb();
-                            touching.push(format!("{what} (top {:.2})", aabb.maxs.y));
-                        }
-                        if touching.is_empty() {
-                            touching.push("nothing".into());
-                        }
-                    }
+                    let touching = touching(&app, p);
                     anomalies.push(format!(
                         "t={t:.1}: player stuck 4 s at ({:.1}, {:.1}, {:.1}) going for {:?}{who} {gap}, grounded {}, holding {}; touching {}",
                         p.x,
@@ -1055,6 +1103,9 @@ pub fn main(args: &[String]) {
         100.0 * tl.path_frames as f32 / tl.walk_frames.max(1) as f32,
         tl.gave_up
     );
+    for (kind, gap, touch) in &brain.give_ups {
+        let _ = writeln!(report, "  gave up on a {kind} {gap:.1} m off; pressed against {}", touch.join(", "));
+    }
     let _ = writeln!(
         report,
         "time on goals: stash {:.0} s, person {:.0} s, prop {:.0} s, throw {:.0} s, fly {:.0} s, wander {:.0} s",

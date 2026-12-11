@@ -154,6 +154,31 @@ impl NavGrid {
         self.set_rect(x0, z0, x1, z1, false);
     }
 
+    /// Cuts a doorway back open through a wall the grid has blocked: the cells whose centres lie within `half_w` of the
+    /// opening's middle along the wall (which runs along `along`) and within `half_d` of it across the wall. Strict
+    /// along the wall, so a route can't cut into the jambs; generous across it, so the whole thickness of the blocked
+    /// wall opens wherever the wall falls on the grid. (An axis-aligned box cleared every cell it touched: a 1 m door
+    /// came out 2 m wide, half of it inside the wall.)
+    pub fn clear_doorway(&mut self, mid: (f32, f32), along: (f32, f32), half_w: f32, half_d: f32) {
+        let len = (along.0 * along.0 + along.1 * along.1).sqrt().max(1e-6);
+        let (ax, az) = (along.0 / len, along.1 / len);
+        let r = (half_w * half_w + half_d * half_d).sqrt();
+        let c0 = ((mid.0 - r - self.x0) / self.cell).floor().max(0.0) as usize;
+        let c1 = (((mid.0 + r - self.x0) / self.cell).ceil().max(0.0) as usize).min(self.w);
+        let r0 = ((mid.1 - r - self.z0) / self.cell).floor().max(0.0) as usize;
+        let r1 = (((mid.1 + r - self.z0) / self.cell).ceil().max(0.0) as usize).min(self.h);
+        for cz in r0..r1 {
+            for cx in c0..c1 {
+                let (x, z) = self.center(cx, cz);
+                let (dx, dz) = (x - mid.0, z - mid.1);
+                let (u, v) = (dx * ax + dz * az, -dx * az + dz * ax);
+                if u.abs() <= half_w && v.abs() <= half_d {
+                    self.blocked[cz * self.w + cx] = false;
+                }
+            }
+        }
+    }
+
     pub fn blocked_count(&self) -> usize {
         self.blocked.iter().filter(|b| **b).count()
     }
@@ -418,6 +443,44 @@ mod tests {
         g.lift_obstacle(&again);
         assert!(g.free_at(0.0, 2.0) && g.free_at(0.0, 0.0));
         assert_eq!(g.find_path((-6.0, 0.0), (6.0, 0.0), 20_000).unwrap().len(), 2);
+    }
+
+    /// A 1 m door in a wall that doesn't line up with the grid opens 1 m wide: the cells beside it stay blocked (the
+    /// old axis-aligned cut freed one cell inside each jamb), every row the blocked wall covers opens, and a route
+    /// through crosses the wall line within 0.3 m of the door's middle.
+    #[test]
+    fn a_doorway_opens_only_as_wide_as_the_door() {
+        let (wz, t) = (0.35, 0.09);
+        let mut g = NavGrid::new(-20.0, -20.0, 20.0, 20.0, 0.5);
+        g.block_rect(-6.0, wz - t, 0.0, wz + t, 0.3);
+        g.block_rect(1.0, wz - t, 6.0, wz + t, 0.3);
+        assert!(g.find_path((0.5, -5.0), (0.5, 5.0), 20_000).is_some_and(|p| path_length(&p) > 12.0), "sealed: only round the ends");
+        g.clear_doorway((0.5, wz), (1.0, 0.0), 0.3, 0.75);
+        for x in [-0.25, 1.25] {
+            for z in [-0.25, 0.25, 0.75] {
+                assert!(!g.free_at(x, z), "({x}, {z}) is inside a jamb");
+            }
+        }
+        for x in [0.25, 0.75] {
+            for z in [-0.25, 0.25, 0.75] {
+                assert!(g.free_at(x, z), "({x}, {z}) is in the opening");
+            }
+        }
+        let p = g.find_path((0.5, -5.0), (0.5, 5.0), 20_000).expect("a route through the door");
+        for w in p.windows(2) {
+            if (w[0].1 < wz) != (w[1].1 < wz) {
+                let k = (wz - w[0].1) / (w[1].1 - w[0].1);
+                let x = w[0].0 + (w[1].0 - w[0].0) * k;
+                assert!((x - 0.5).abs() <= 0.3, "crosses the wall at x = {x}");
+            }
+        }
+        assert!(path_length(&p) < 10.5, "straight through: {}", path_length(&p));
+        // turned 90 degrees, the same door in a wall along z
+        let mut g = NavGrid::new(-20.0, -20.0, 20.0, 20.0, 0.5);
+        g.block_rect(wz - t, -6.0, wz + t, 0.0, 0.3);
+        g.block_rect(wz - t, 1.0, wz + t, 6.0, 0.3);
+        g.clear_doorway((wz, 0.5), (0.0, 1.0), 0.3, 0.75);
+        assert!(g.free_at(0.25, 0.25) && g.free_at(0.25, 0.75) && !g.free_at(0.25, -0.25) && !g.free_at(0.25, 1.25));
     }
 
     #[test]

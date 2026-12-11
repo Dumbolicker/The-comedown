@@ -415,8 +415,9 @@ impl World {
                 }
             }
         }
-        for r in &town.nav_doors {
-            nav.clear_rect(r[0], r[1], r[2], r[3]);
+        // keep routes 0.2 m off each jamb; 0.75 m across the wall opens every row the inflated wall blocked
+        for d in &town.nav_doors {
+            nav.clear_doorway((d.mid.x, d.mid.z), (d.along.x, d.along.z), (d.half_w - 0.2).max(0.3), 0.75);
         }
 
         let mut w = World {

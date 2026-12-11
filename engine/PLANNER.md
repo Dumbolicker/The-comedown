@@ -28,7 +28,7 @@ The engine slice could render, simulate and break things. The game around it was
 
 ### People and cops
 - [x] 30 walkers and 24 residents; knockdowns become ragdolls and get back up (6.05 s)
-- [ ] Heat never reached 1 star in a 240 s bot run with 11 knockdowns, so cops, the drone, the ambush and busts
+- [x] Heat never reached 1 star in a 240 s bot run with 11 knockdowns, so cops, the drone, the ambush and busts
       were never seen in play (fixed in round 2: witnesses phone it in; see round 2's review)
 
 ### Run rules (from the brief)
@@ -37,7 +37,8 @@ The engine slice could render, simulate and break things. The game around it was
 
 ### Interface and sound
 - [x] HUD, title, pause, settings with all four tabs, warning, results, tutorial prompts, the 18+ notice
-- [~] Sound commands are sent; nothing yet checks what the synth actually outputs
+- [x] Sound commands are sent; nothing yet checks what the synth actually outputs (round 3: the bot meters the
+      synth's output to BS.1770)
 
 ### Platforms and tests
 - [x] Native build (winit, wgpu, cpal, gilrs); web build (WebGL2, 5.8 MB wasm) shows the warning 0.56 s after load
@@ -168,5 +169,88 @@ stash inside (it steers straight, no paths); a first-person frame was all wall.
       physics setter ignores removed bodies. `a_tank_that_goes_off_in_the_hands_throws_the_player` fails without the
       fix (panic) and passes with it.
 
-## Round 3 review
-Written when round 3's fixes are in.
+## Round 3 review: what the bot, the profiler and the screenshots found, and the fixes
+Method: the review bot on six seeds (3, 7, 11, 19, 23, 31), 240 s each at 1280x720, run one at a time so frame times
+aren't shared; a per-section profiler in its CSV (player, physics, people, rules, scene, interface, searches per second);
+32 screenshots per run; then a test for each fix. Every finding below came out of those, and every fix was measured.
+
+### Found and fixed
+- [x] **Frame spikes up to 9.5 ms: a pathfinding storm.** Cops called off a chase were sent across town; a trip over
+      about 140 m ran out of its 9,000-cell search budget, failed, and was retried every tick. Now a search that runs
+      out of budget returns the stretch to the closest point it reached (a leg), the next leg is planned when that one
+      is walked, failures back off, and cops sign off at nearer patrol points. Seed 7: searches 4,950 -> 369 per run,
+      peak 362 -> 12 per second; the crowd's worst second 5.19 -> 0.75 ms. `out_of_budget_still_makes_headway` (a
+      capped search still gets 7 m closer: 16.8 m from the goal, from 24 m), `cops_called_off_walk_away_without_flooding_the_planner`
+      (8 cops, worst 10 searches/s, all gone 27 s after the heat drops).
+- [x] **Cops stuck on parked cars.** A car that has come to rest is stamped onto the walking grid (its turned footprint
+      plus 0.3 m) and lifted when it moves. "At rest" means barely moving (under 0.2 m/s and 0.3 rad/s) rather than
+      asleep, because cops pressing on a car keep the physics from putting it to sleep. Someone pressed against
+      something for 0.6 s steps to the freer side for 0.8 s. `a_parked_car_is_walked_round_until_it_moves` (13.4 m round
+      a car across the way); without the stamps, 3-6 cops are left stuck in the called-off test.
+- [x] **Off-duty cops lingered in plain view** at patrol points: they now sign off once outside the camera's 65 degree
+      cone or behind walls (two rays), and walk on to a point 10 m farther from the player if they arrive in view.
+- [x] **The interface was rebuilt every frame** (a font parse and a 1 MB glyph atlas: a `mem::take` on a struct whose
+      default builds a new one). 0.511 -> 0.014 ms per frame.
+- [x] Frame totals after those three, seed 7 (simulation + scene + interface, no GPU): average 1.38 -> 0.43 ms, p95
+      3.68 -> 1.42, p99 5.88 -> 2.23, max 9.49 -> 5.24 ms.
+- [x] **Smoke, soot, dust and the fireball's rim were hard-edged balls.** Each puff is now four nested shells whose
+      opacities stack to the old one (each layer 1 - (1 - a)^w), squashed and turned per puff. Checked on before/after
+      crops of the `--boom` filmstrip: soft soot, a softer fireball edge, dust that reads as haze.
+- [x] **Trapped under a trailer roof** (seed 3: the player stood inside a collapsed roof for over 4 s). A falling roof,
+      or rubble hitting him harder than 2.5 m/s, now knocks the player down; pinned in place for 1 s, he eases to the
+      nearest spot he fits; getting up picks a free spot. `a_roof_coming_down_floors_the_player_and_he_gets_out`:
+      floored 1.02 s after the collapse, up at 2.55 s, walks 6.0 m away; it fails with the knockdown off. It fired 2
+      times in 6 x 240 s; with it off (`--no-rubble`) four seeds gave chaos 96,316 / knockdowns 38 / panels 65 against
+      88,282 / 40 / 77 with it on.
+- [x] **Indoors, the third-person camera filled the screen with the player's hat.** The camera keeps off the walls, so
+      in a small room it ends up right behind his head. His model now fades (to 15% at 0.5 m) when the eye is within
+      1.3 m of his body. Same frames before and after, seed 31 at 90 s and 210 s.
+- [x] **Two "ADRENALINE RUSH +5 s" lines at once.** A hit that crosses two 3,000-point marks, or a second rush while the
+      first line is up, adds to one line ("ADRENALINE RUSH +10 s"); each mark still pays its 5 s. `rushes_share_one_line`.
+- [x] **The bot's "stuck" counts were mostly the game holding the player still on purpose.** Each goal it gives up on is
+      now logged with what the body was pressed against and the player's state. Of 19 on seeds 7/11/23/31: 15 during
+      SALVIA's INANIMATE trip (you're furniture for 15 s), 3 in the laced fold, 1 a carried prop jammed in a doorway
+      among furniture. The bot now waits those trips out (the anomaly check already ignored them): 0 give-ups on the
+      same seeds.
+- [x] **Doorways on the walking grid were twice as wide as the doors.** The one real give-up left (seed 3) was the
+      bot pressed into a door jamb, following a route the grid said was open. The cut-out cleared every 0.5 m cell that
+      a 1.1 m box touched, so a 1 m door came out 2 m wide, with a free cell inside each jamb, for everyone who walks:
+      people, cops and the bot. The cut now follows the door: cells whose centres lie within 0.3 m of its middle along
+      the wall, and within 0.75 m across it, which opens every row the inflated wall blocked wherever it falls on the
+      grid. `a_doorway_opens_only_as_wide_as_the_door` (a door off the grid lines, both turns: jambs stay blocked, all
+      three rows open, the route crosses within 0.3 m of the middle). Paired A/B on 12 new seeds
+      (101-112), the old cut against this one: goals given up 1 / 0 (the old one is the same jamb, reached on another
+      seed), anomalies 1 / 0, grabs 70 / 64, throws 53 / 54, panels 86 / 174, knockdowns 72 / 103. The crowd's route
+      searches follow the heat, not the doors (one new-cut seed reached 5 stars: 399 searches, at most 14 a second).
+
+### The bot on the final code
+Six seeds x 240 s, 1280x720. Frame = simulation + scene + interface (no GPU), in ms.
+
+| Seed | Median | p95 | p99 | Max | Loudness (LUFS) | Peak (dBFS) | Anomalies | Gave up | Chaos | Knockdowns | Panels | Stashes |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 3 | 0.21 | 0.41 | 0.59 | 2.19 | -23.3 | -5.2 | 0 | 0 | 13,703 | 9 | 20 | 10 |
+| 7 | 0.18 | 0.37 | 0.53 | 2.19 | -23.4 | -3.9 | 0 | 0 | 5,991 | 13 | 0 | 11 |
+| 11 | 0.20 | 0.33 | 0.43 | 3.01 | -23.1 | -5.6 | 0 | 0 | 3,286 | 5 | 0 | 9 |
+| 19 | 0.22 | 0.59 | 1.06 | 2.53 | -23.1 | -5.4 | 0 | 0 | 15,717 | 4 | 40 | 8 |
+| 23 | 0.27 | 0.50 | 0.71 | 2.20 | -23.1 | -1.0 | 0 | 0 | 25,887 | 8 | 26 | 17 |
+| 31 | 0.27 | 0.56 | 0.73 | 4.01 | -23.3 | -5.9 | 0 | 0 | 14,287 | 8 | 7 | 13 |
+
+Round 2's review for comparison (seed 7): median 0.73, p95 0.91, p99 1.17, max 8.95 ms.
+
+Camera: 0 frames with the near plane inside something solid and 0 with a wall between camera and player on every seed
+(both views). Sound: integrated loudness -23.1 to -23.4 LUFS (target -24 +-2 for home platforms), 0 samples over full
+scale on any seed.
+
+### Why the totals are lower than the routes A/B earlier in round 3
+That A/B (seeds 7/11/23/31: chaos 101,564, knockdowns 68, panels 167) ran before the mercy-stash fix: seed 23 picked up
+32 stashes and spent 207 s on stash runs, sprinting through crowds (14 knockdowns with 12 s of chasing). The same
+seeds after this review's fixes: 88,282 / 40 / 77. It isn't the rubble knockdown (above), and it isn't the sidestep:
+knockdowns per minute of chasing were 13.5 with it and 13.0 without. One seed's total swings from 3,000 to 40,000
+with small changes, which is why each fix here has its own test rather than leaning on run totals.
+
+### Left open
+- 39 Clippy style warnings (no errors, no correctness lints).
+- Measured on a software GPU (llvmpipe) and in desktop Chromium only; not yet on real phones or GPUs.
+- A carried prop can still jam in a doorway among furniture; the player can drop it and walk on.
+- The roadmap's larger items are still to do: more detailed people and car models, a map five times the size, new
+  events.
