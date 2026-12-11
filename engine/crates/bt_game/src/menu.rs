@@ -1,0 +1,664 @@
+//! Menus: the first-launch warning, the title, pause, settings (graphics, audio, controls with rebinding,
+//! accessibility), results, feats (hidden until earned), the outfit and the day's challenges. Every screen works
+//! with the keyboard, a pad, the mouse and touch.
+
+use bt_engine::ui::{Align, Rgba, Ui};
+
+use crate::game::{App, Screen};
+use crate::hud::{INK, YELLOW, star};
+use crate::input::{Action, MenuNav, key_name};
+use crate::player::{ITEMS, OUTFIT_PANTS, OUTFIT_SHIRTS, OUTFIT_SKINS};
+use crate::run::{DAILY_POOL, FEATS, dailies};
+use crate::settings::Preset;
+
+#[derive(Clone, Debug, Default)]
+pub struct MenuState {
+    pub sel: usize,
+    pub count: usize,
+    pub tab: usize,
+    /// Waiting for a key for this action and slot.
+    pub capture: Option<(Action, usize)>,
+    pub scroll: f32,
+    last_pointer: Option<(f32, f32)>,
+}
+
+/// One frame of an immediate-mode menu: widgets register in order and the selection moves among them.
+struct M<'a> {
+    ui: &'a mut Ui,
+    nav: &'a MenuNav,
+    sel: usize,
+    n: usize,
+    hover_moved: bool,
+    clicked: bool,
+    moved: bool,
+}
+
+impl<'a> M<'a> {
+    fn hit(&self, x: f32, y: f32, w: f32, h: f32, p: Option<(f32, f32)>) -> bool {
+        p.is_some_and(|(px, py)| px >= x && px <= x + w && py >= y && py <= y + h)
+    }
+
+    /// Registers a widget's rectangle; returns (selected, activated).
+    fn item(&mut self, x: f32, y: f32, w: f32, h: f32) -> (bool, bool) {
+        let i = self.n;
+        self.n += 1;
+        if self.hover_moved && self.hit(x, y, w, h, self.nav.pointer) && self.sel != i {
+            self.sel = i;
+            self.moved = true;
+        }
+        let mut act = false;
+        if self.hit(x, y, w, h, self.nav.click) {
+            self.sel = i;
+            act = true;
+            self.clicked = true;
+        }
+        let selected = self.sel == i;
+        if selected && self.nav.select {
+            act = true;
+        }
+        (selected, act)
+    }
+
+    fn panel(&mut self, x: f32, y: f32, w: f32, h: f32) {
+        self.ui.rect(x, y, w, h, Rgba(13, 15, 20, 225));
+        self.ui.rect(x, y, w, 3.0, YELLOW);
+    }
+
+    fn button(&mut self, x: f32, y: f32, w: f32, h: f32, label: &str) -> bool {
+        let (s, a) = self.item(x, y, w, h);
+        self.ui.rect(x, y, w, h, if s { YELLOW } else { Rgba(255, 255, 255, 28) });
+        self.ui.text(x + w * 0.5, y + h * 0.5 - 10.0, 19.0, if s { Rgba(20, 20, 24, 255) } else { Rgba::WHITE }, label, Align::Center);
+        a
+    }
+
+    /// A row with a label and a value the left/right keys (or a click) change. Returns -1, 0 or +1.
+    fn row(&mut self, x: f32, y: f32, w: f32, label: &str, value: &str) -> i32 {
+        let h = 34.0;
+        let (s, a) = self.item(x, y, w, h);
+        self.ui.rect(x, y, w, h, if s { Rgba(255, 211, 77, 60) } else { Rgba(255, 255, 255, 14) });
+        if s {
+            self.ui.rect(x, y, 4.0, h, YELLOW);
+        }
+        self.ui.text(x + 14.0, y + 8.0, 16.0, Rgba::WHITE, label, Align::Left);
+        self.ui.text(x + w - 40.0, y + 8.0, 16.0, if s { YELLOW } else { Rgba(220, 224, 230, 255) }, value, Align::Right);
+        if s {
+            self.ui.text(x + w - 14.0, y + 8.0, 16.0, YELLOW, "›", Align::Right);
+            let vw = self.ui_text_w(value);
+            self.ui.text(x + w - 46.0 - vw, y + 8.0, 16.0, YELLOW, "‹", Align::Right);
+        }
+        let mut d = 0;
+        if s && self.nav.left {
+            d = -1;
+        }
+        if s && (self.nav.right || (a && !self.clicked)) {
+            d = 1;
+        }
+        if a && self.clicked {
+            // click on the left half lowers, the right half raises
+            if let Some((px, _)) = self.nav.click {
+                d = if px < x + w * 0.5 { -1 } else { 1 };
+            }
+        }
+        d
+    }
+
+    fn ui_text_w(&mut self, s: &str) -> f32 {
+        self.ui.text_width(16.0, s)
+    }
+}
+
+fn pct(v: f32) -> String {
+    format!("{:.0}%", v * 100.0)
+}
+
+fn step(v: &mut f32, d: i32, step: f32, lo: f32, hi: f32) -> bool {
+    if d == 0 {
+        return false;
+    }
+    let nv = ((*v + d as f32 * step) / step).round() * step;
+    let nv = nv.clamp(lo, hi);
+    let changed = (nv - *v).abs() > 1e-5;
+    *v = nv;
+    changed
+}
+
+pub fn draw(ui: &mut Ui, app: &mut App, nav: &MenuNav) {
+    // key capture for rebinding comes first
+    if let Some((action, slot)) = app.menu.capture {
+        capture_screen(ui, app, action, slot);
+        return;
+    }
+    let pointer_moved = nav.pointer != app.menu.last_pointer;
+    app.menu.last_pointer = nav.pointer;
+    let count = app.menu.count.max(1);
+    let mut sel = app.menu.sel.min(count - 1);
+    if nav.up {
+        sel = (sel + count - 1) % count;
+        app.sfx.ui_move();
+    }
+    if nav.down {
+        sel = (sel + 1) % count;
+        app.sfx.ui_move();
+    }
+    let mut m = M { ui, nav, sel, n: 0, hover_moved: pointer_moved, clicked: false, moved: false };
+    let (w, h) = (m.ui.w(), m.ui.h());
+    match app.screen {
+        Screen::Warning => warning(&mut m, app, w, h),
+        Screen::Title => title(&mut m, app, w, h),
+        Screen::Pause => pause(&mut m, app, w, h),
+        Screen::Settings => settings(&mut m, app, w, h),
+        Screen::Results => results(&mut m, app, w, h),
+        Screen::Feats => feats(&mut m, app, w, h),
+        Screen::Outfit => outfit(&mut m, app, w, h),
+        Screen::Dailies => daily(&mut m, app, w, h),
+        Screen::Play => {}
+    }
+    if m.moved {
+        app.sfx.ui_move();
+    }
+    app.menu.count = m.n;
+    app.menu.sel = m.sel;
+}
+
+fn center_col(w: f32) -> (f32, f32) {
+    let cw = (w - 40.0).min(520.0);
+    ((w - cw) * 0.5, cw)
+}
+
+fn warning(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(8, 9, 12, 245));
+    let (x, cw) = center_col(w);
+    let mut y = (h * 0.12).max(20.0);
+    m.ui.text(w * 0.5, y, 30.0, YELLOW, "BEFORE YOU PLAY", Align::Center);
+    y += 50.0;
+    y += m.ui.paragraph(x, y, 16.0, cw, Rgba::WHITE, "Borrowed Time is satire for adults (18+). Every substance in it is made up and so are its effects. Nothing here is advice, and none of it is a good idea in real life.", Align::Left);
+    y += 14.0;
+    y += m.ui.paragraph(x, y, 16.0, cw, Rgba(255, 190, 190, 255), "Photosensitivity warning: this game has flashing lights, rapid colour changes and screen shake that may trigger seizures in people with photosensitive epilepsy. Reduced flashing tones all of it down.", Align::Left);
+    y += 20.0;
+    let label = if app.settings.reduced_flashing { "Reduced flashing: ON" } else { "Reduced flashing: OFF" };
+    if m.button(x, y, cw, 44.0, label) {
+        app.settings.reduced_flashing = !app.settings.reduced_flashing;
+        app.settings_changed();
+        app.sfx.ui_select();
+    }
+    y += 54.0;
+    if m.button(x, y, cw, 48.0, "I understand, continue") || m.nav.back {
+        app.settings.warning_seen = true;
+        app.save_settings();
+        app.go(Screen::Title);
+        app.sfx.ui_select();
+    }
+}
+
+fn title(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 70));
+    let (x, cw) = center_col(w);
+    let mut y = (h * 0.1).max(16.0);
+    m.ui.text_shadow(w * 0.5, y, if w < 600.0 { 44.0 } else { 64.0 }, YELLOW, "BORROWED TIME", Align::Center);
+    y += if w < 600.0 { 54.0 } else { 74.0 };
+    m.ui.text_shadow(w * 0.5, y, 16.0, Rgba::WHITE, "Your clock is always running. Chaos and stashes buy more.", Align::Center);
+    y += 34.0;
+    let p = &app.profile;
+    let info = format!("Best {:.0} s · {} chaos · streak {} · chrome bank Ð{}", p.best_time, p.best_chaos, p.streak, p.chrome);
+    m.ui.text_shadow(w * 0.5, y, 14.0, Rgba(210, 214, 220, 255), &info, Align::Center);
+    y += 34.0;
+    let bh = 46.0;
+    let bw = cw.min(360.0);
+    let bx = x + (cw - bw) * 0.5;
+    if m.button(bx, y, bw, bh, "PLAY") {
+        app.sfx.ui_select();
+        app.new_run();
+        return;
+    }
+    y += bh + 8.0;
+    if m.button(bx, y, bw, bh, "TODAY'S CHALLENGES") {
+        app.go(Screen::Dailies);
+    }
+    y += bh + 8.0;
+    if m.button(bx, y, bw, bh, "FEATS") {
+        app.go(Screen::Feats);
+    }
+    y += bh + 8.0;
+    if m.button(bx, y, bw, bh, "OUTFIT") {
+        app.go(Screen::Outfit);
+    }
+    y += bh + 8.0;
+    if m.button(bx, y, bw, bh, "SETTINGS") {
+        app.go(Screen::Settings);
+    }
+    y += bh + 8.0;
+    if !app.web && m.button(bx, y, bw, bh, "QUIT") {
+        app.requests.quit = true;
+    }
+    m.ui.text(w * 0.5, h - 26.0, 12.0, Rgba(255, 255, 255, 150), "Satire for adults (18+). Every substance and effect is made up.", Align::Center);
+}
+
+fn pause(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 140));
+    let (x, cw) = center_col(w);
+    let bw = cw.min(360.0);
+    let bx = x + (cw - bw) * 0.5;
+    let mut y = (h * 0.18).max(20.0);
+    m.ui.text_shadow(w * 0.5, y, 40.0, YELLOW, "PAUSED", Align::Center);
+    y += 64.0;
+    if m.button(bx, y, bw, 46.0, "RESUME") || m.nav.back {
+        app.screen = Screen::Play;
+        app.sfx.ui_select();
+        return;
+    }
+    y += 54.0;
+    if m.button(bx, y, bw, 46.0, "RESTART") {
+        app.new_run();
+        return;
+    }
+    y += 54.0;
+    if m.button(bx, y, bw, 46.0, "SETTINGS") {
+        app.go(Screen::Settings);
+        return;
+    }
+    y += 54.0;
+    if m.button(bx, y, bw, 46.0, "QUIT TO TITLE") {
+        app.go(Screen::Title);
+        return;
+    }
+    y += 70.0;
+    let help = "WASD move · mouse look · Shift sprint · Space jump, again to double jump, hold to fly · Click/F tackle or throw · E grab · Q flop · H holler · X first person · R restart";
+    m.ui.paragraph(x, y, 13.0, cw, Rgba(210, 214, 220, 255), help, Align::Center);
+}
+
+const TABS: [&str; 4] = ["GRAPHICS", "AUDIO", "CONTROLS", "ACCESS"];
+
+fn settings(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 160));
+    let (x, cw) = center_col(w);
+    let cw = cw.max(300.0).min(w - 20.0);
+    let x = x.min((w - cw) * 0.5);
+    let mut y = 18.0;
+    m.ui.text_shadow(w * 0.5, y, 30.0, YELLOW, "SETTINGS", Align::Center);
+    y += 46.0;
+    // tabs (left/right on the tab row, or click)
+    let tw = cw / 4.0;
+    for (k, name) in TABS.iter().enumerate() {
+        let tx = x + k as f32 * tw;
+        let on = app.menu.tab == k;
+        m.ui.rect(tx + 2.0, y, tw - 4.0, 32.0, if on { YELLOW } else { Rgba(255, 255, 255, 24) });
+        m.ui.text(tx + tw * 0.5, y + 8.0, 14.0, if on { Rgba(20, 20, 24, 255) } else { Rgba::WHITE }, name, Align::Center);
+        if m.hit(tx, y, tw, 32.0, m.nav.click) {
+            app.menu.tab = k;
+            m.sel = 0;
+            app.sfx.ui_select();
+        }
+    }
+    let on_tabs = m.sel == 0;
+    let (s, _) = m.item(x, y, cw, 32.0);
+    if s {
+        m.ui.frame(x, y, cw, 32.0, 2.0, YELLOW);
+        if m.nav.left {
+            app.menu.tab = (app.menu.tab + 3) % 4;
+            app.sfx.ui_move();
+        }
+        if m.nav.right {
+            app.menu.tab = (app.menu.tab + 1) % 4;
+            app.sfx.ui_move();
+        }
+    }
+    let _ = on_tabs;
+    y += 44.0;
+    let st = &mut app.settings;
+    let mut changed = false;
+    match app.menu.tab {
+        0 => {
+            let presets = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra];
+            let names = ["Low", "Medium", "High", "Ultra", "Custom"];
+            let pi = presets.iter().position(|p| *p == st.preset).unwrap_or(4);
+            let d = m.row(x, y, cw, "Quality preset", names[pi]);
+            if d != 0 {
+                let ni = if pi == 4 { 2 } else { ((pi as i32 + d).rem_euclid(4)) as usize };
+                st.apply_preset(presets[ni]);
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Automatic resolution", if st.auto_resolution { "On" } else { "Off" });
+            if d != 0 {
+                st.auto_resolution = !st.auto_resolution;
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Render scale", &pct(st.render_scale));
+            if step(&mut st.render_scale, d, 0.05, 0.4, 1.0) {
+                st.touch_graphics();
+                changed = true;
+            }
+            y += 38.0;
+            let shadow_opts = [0u32, 1024, 2048, 4096];
+            let si = shadow_opts.iter().position(|s| *s == st.shadows).unwrap_or(2);
+            let d = m.row(x, y, cw, "Shadows", ["Off", "1024", "2048", "4096"][si]);
+            if d != 0 {
+                st.shadows = shadow_opts[((si as i32 + d).clamp(0, 3)) as usize];
+                st.touch_graphics();
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Anti-aliasing", if st.anti_alias { "4×" } else { "Off" });
+            if d != 0 {
+                st.anti_alias = !st.anti_alias;
+                st.touch_graphics();
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Point lights", &st.lights.to_string());
+            if d != 0 {
+                st.lights = (st.lights as i32 + d).clamp(0, 8) as u32;
+                st.touch_graphics();
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Field of view", &format!("{:.0}°", st.fov));
+            changed |= step(&mut st.fov, d, 5.0, 55.0, 100.0);
+            y += 38.0;
+            let d = m.row(x, y, cw, "Fullscreen", if st.fullscreen { "On" } else { "Off" });
+            if d != 0 {
+                st.fullscreen = !st.fullscreen;
+                app.requests.fullscreen = Some(st.fullscreen);
+                changed = true;
+            }
+            y += 38.0;
+            let avg = app.governor.average_ms();
+            m.ui.text(x, y + 4.0, 13.0, Rgba(200, 204, 210, 255), &format!("{:.1} ms a frame · render scale now {:.0}%", avg, app.quality().render_scale * 100.0), Align::Left);
+            y += 26.0;
+        }
+        1 => {
+            let rows: [(&str, &mut f32); 4] = [("Master", &mut st.volumes.master), ("Music", &mut st.volumes.music), ("Effects", &mut st.volumes.sfx), ("Ambience", &mut st.volumes.ambience)];
+            for (label, v) in rows {
+                let d = m.row(x, y, cw, label, &pct(*v));
+                changed |= step(v, d, 0.05, 0.0, 1.0);
+                y += 38.0;
+            }
+        }
+        2 => {
+            let d = m.row(x, y, cw, "Look speed", &format!("{:.1}×", st.look_speed));
+            changed |= step(&mut st.look_speed, d, 0.1, 0.2, 3.0);
+            y += 38.0;
+            let d = m.row(x, y, cw, "Invert look up/down", if st.invert_y { "On" } else { "Off" });
+            if d != 0 {
+                st.invert_y = !st.invert_y;
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Controller rumble", if st.rumble { "On" } else { "Off" });
+            if d != 0 {
+                st.rumble = !st.rumble;
+                changed = true;
+            }
+            y += 42.0;
+            m.ui.text(x, y, 13.0, Rgba(200, 204, 210, 255), "Keys: select a slot and press the new key (Esc cancels). A key in use swaps over.", Align::Left);
+            y += 22.0;
+            // two columns of slots per action, scrolled to keep the selection in view
+            let row_h = 32.0;
+            let visible = ((h - y - 70.0) / row_h).floor().max(3.0) as usize;
+            let first_slot = m.n;
+            let sel_row = m.sel.saturating_sub(first_slot) / 2;
+            let start = sel_row.saturating_sub(visible.saturating_sub(1)).min(Action::ALL.len().saturating_sub(visible));
+            for (k, a) in Action::ALL.iter().enumerate() {
+                let keys = st.bindings.keys(*a);
+                let in_view = k >= start && k < start + visible;
+                let ry = y + (k as f32 - start as f32) * row_h;
+                let sw = (cw - 160.0) * 0.5;
+                for slot in 0..2 {
+                    let sx = x + 160.0 + slot as f32 * (sw + 4.0);
+                    if in_view {
+                        let (s, act) = m.item(sx, ry, sw, row_h - 4.0);
+                        m.ui.rect(sx, ry, sw, row_h - 4.0, if s { YELLOW } else { Rgba(255, 255, 255, 22) });
+                        let name = if keys[slot].is_empty() { "—".to_string() } else { key_name(&keys[slot]) };
+                        m.ui.text(sx + sw * 0.5, ry + 6.0, 14.0, if s { Rgba(20, 20, 24, 255) } else { Rgba::WHITE }, &name, Align::Center);
+                        if act {
+                            app.menu.capture = Some((*a, slot));
+                        }
+                    } else {
+                        m.n += 1;
+                    }
+                }
+                if in_view {
+                    m.ui.text(x, ry + 6.0, 14.0, Rgba::WHITE, a.label(), Align::Left);
+                }
+            }
+            y += visible as f32 * row_h + 6.0;
+            if m.button(x, y, cw, 34.0, "Reset keys to defaults") {
+                st.bindings = Default::default();
+                changed = true;
+            }
+            y += 40.0;
+        }
+        _ => {
+            let d = m.row(x, y, cw, "Reduced flashing", if st.reduced_flashing { "On" } else { "Off" });
+            if d != 0 {
+                st.reduced_flashing = !st.reduced_flashing;
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Camera shake", &pct(st.shake));
+            changed |= step(&mut st.shake, d, 0.1, 0.0, 1.0);
+            y += 38.0;
+            let d = m.row(x, y, cw, "Interface size", &pct(st.ui_scale));
+            changed |= step(&mut st.ui_scale, d, 0.05, 0.75, 1.5);
+            y += 38.0;
+            let d = m.row(x, y, cw, "Hourly break reminder", if st.break_reminder { "On" } else { "Off" });
+            if d != 0 {
+                st.break_reminder = !st.break_reminder;
+                changed = true;
+            }
+            y += 38.0;
+            let d = m.row(x, y, cw, "Aim assist", if st.aim_assist { "On" } else { "Off" });
+            if d != 0 {
+                st.aim_assist = !st.aim_assist;
+                changed = true;
+            }
+            y += 38.0;
+        }
+    }
+    if changed {
+        app.settings_changed();
+        app.sfx.ui_move();
+    }
+    y += 8.0;
+    if m.button(x, y.min(h - 54.0), cw, 44.0, "BACK") || m.nav.back {
+        app.save_settings();
+        let back = app.back_to;
+        app.screen = back;
+        app.menu = MenuState::default();
+        app.sfx.ui_back();
+    }
+}
+
+fn capture_screen(ui: &mut Ui, app: &mut App, action: Action, slot: usize) {
+    let (w, h) = (ui.w(), ui.h());
+    ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 200));
+    ui.text_shadow(w * 0.5, h * 0.4, 24.0, YELLOW, &format!("Press a key for {} (slot {})", action.label(), slot + 1), Align::Center);
+    ui.text(w * 0.5, h * 0.4 + 40.0, 14.0, Rgba::WHITE, "Esc cancels", Align::Center);
+    let _ = app;
+}
+
+/// Called by the platform layer with the first key pressed while a rebind waits.
+pub fn capture_key(app: &mut App, key: &str) {
+    let Some((action, slot)) = app.menu.capture.take() else { return };
+    if key == "Escape" {
+        app.sfx.ui_back();
+        return;
+    }
+    if let Some(other) = app.settings.bindings.rebind(action, slot, key) {
+        app.run.toast("Key swapped", &format!("{} moved to {}", key_name(key), other.label()), 0x9ad0ff);
+    }
+    app.settings_changed();
+    app.sfx.ui_select();
+}
+
+fn results(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(10, 10, 14, 200));
+    let (x, cw) = center_col(w);
+    let mut y = (h * 0.06).max(12.0);
+    m.ui.text_shadow(w * 0.5, y, 36.0, Rgba(200, 200, 210, 255), "THE COMEDOWN WINS", Align::Center);
+    y += 54.0;
+    let r = &app.run;
+    let lines = [
+        ("Lasted", format!("{:.1} s", r.elapsed)),
+        ("Chaos", format!("{}", r.points)),
+        ("Dollas", format!("Ð{}", r.dollas())),
+        ("Into the chrome bank (10%)", format!("Ð{}", app.deposit)),
+        ("People knocked down", format!("{}", r.stats.knockdowns)),
+        ("Cops knocked down", format!("{}", r.stats.cops_down)),
+        ("Windows", format!("{}", r.stats.windows)),
+        ("Stashes", format!("{}", r.stats.stashes)),
+        ("Highest heat", format!("{} stars", r.stats.max_stars)),
+        ("Busts", format!("{}", r.stats.busts)),
+    ];
+    m.panel(x, y, cw, lines.len() as f32 * 24.0 + 16.0);
+    y += 10.0;
+    for (k, v) in lines {
+        m.ui.text(x + 14.0, y, 15.0, Rgba(210, 214, 220, 255), k, Align::Left);
+        m.ui.text(x + cw - 14.0, y, 15.0, Rgba::WHITE, &v, Align::Right);
+        y += 24.0;
+    }
+    y += 14.0;
+    if !app.new_feats.is_empty() {
+        m.ui.text(x, y, 16.0, YELLOW, &format!("New feats: {}", app.new_feats.join(", ")), Align::Left);
+        y += 26.0;
+    }
+    let today = bt_engine::clock::today();
+    if app.profile.daily.day == today {
+        for (k, &ci) in dailies(today).iter().enumerate() {
+            let c = &DAILY_POOL[ci];
+            let p = app.profile.daily.progress[k].min(c.target);
+            let done = app.profile.daily.done[k];
+            m.ui.text(x, y, 14.0, if done { Rgba(125, 255, 176, 255) } else { Rgba::WHITE }, &format!("{} {} ({}/{})", if done { "✓" } else { "•" }, c.text, p, c.target), Align::Left);
+            y += 22.0;
+        }
+        m.ui.text(x, y, 14.0, Rgba(210, 214, 220, 255), &format!("Daily streak: {}", app.profile.streak), Align::Left);
+        y += 30.0;
+    }
+    let bw = (cw - 10.0) * 0.5;
+    let by = y.min(h - 56.0);
+    if m.button(x, by, bw, 46.0, "AGAIN") {
+        app.new_run();
+        return;
+    }
+    if m.button(x + bw + 10.0, by, bw, 46.0, "TITLE") || m.nav.back {
+        app.go(Screen::Title);
+    }
+}
+
+fn feats(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 180));
+    let (x, cw) = center_col(w.max(400.0));
+    let cw = cw.min(w - 20.0);
+    let x = x.min((w - cw) * 0.5);
+    let mut y = 18.0;
+    let got = FEATS.iter().filter(|f| app.profile.feats.contains(f.name)).count();
+    m.ui.text_shadow(w * 0.5, y, 30.0, YELLOW, &format!("FEATS  {got}/{}", FEATS.len()), Align::Center);
+    y += 44.0;
+    m.ui.text(w * 0.5, y, 13.0, Rgba(200, 204, 210, 255), "What a feat asks for stays hidden until you earn it.", Align::Center);
+    y += 26.0;
+    let cols = if cw > 600.0 { 2 } else { 1 };
+    let colw = cw / cols as f32;
+    for (k, f) in FEATS.iter().enumerate() {
+        let c = k % cols;
+        let r = k / cols;
+        let fx = x + c as f32 * colw;
+        let fy = y + r as f32 * 30.0;
+        if fy > h - 70.0 {
+            break;
+        }
+        let earned = app.profile.feats.contains(f.name);
+        star(m.ui, fx + 10.0, fy + 9.0, 7.0, earned, if earned { YELLOW } else { Rgba(120, 124, 130, 255) });
+        if earned {
+            m.ui.text(fx + 24.0, fy, 14.0, Rgba::WHITE, &format!("{} — {} (+{:.0} s)", f.name, f.how, f.bonus), Align::Left);
+        } else {
+            m.ui.text(fx + 24.0, fy, 14.0, Rgba(140, 144, 150, 255), "???", Align::Left);
+        }
+    }
+    if m.button(x, h - 56.0, cw, 44.0, "BACK") || m.nav.back {
+        app.go(Screen::Title);
+    }
+}
+
+fn outfit(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w * 0.5_f32.max(if w < 700.0 { 1.0 } else { 0.0 }), h, Rgba(0, 0, 0, 170));
+    let cw = (w - 40.0).min(460.0);
+    let x = 20.0;
+    let mut y = 18.0;
+    m.ui.text_shadow(x, y, 30.0, YELLOW, "OUTFIT", Align::Left);
+    y += 50.0;
+    let o = &mut app.profile.outfit;
+    let mut changed = false;
+    let d = m.row(x, y, cw, "Shirt", &format!("{}/{}", o.shirt + 1, OUTFIT_SHIRTS.len()));
+    if d != 0 {
+        o.shirt = (o.shirt as i32 + d).rem_euclid(OUTFIT_SHIRTS.len() as i32) as usize;
+        changed = true;
+    }
+    y += 38.0;
+    let d = m.row(x, y, cw, "Trousers", &format!("{}/{}", o.pants + 1, OUTFIT_PANTS.len()));
+    if d != 0 {
+        o.pants = (o.pants as i32 + d).rem_euclid(OUTFIT_PANTS.len() as i32) as usize;
+        changed = true;
+    }
+    y += 38.0;
+    let d = m.row(x, y, cw, "Skin", &format!("{}/{}", o.skin + 1, OUTFIT_SKINS.len()));
+    if d != 0 {
+        o.skin = (o.skin as i32 + d).rem_euclid(OUTFIT_SKINS.len() as i32) as usize;
+        changed = true;
+    }
+    y += 38.0;
+    // items: locked ones say a feat unlocks them, without naming it
+    let unlocked: Vec<usize> = (0..ITEMS.len()).filter(|&i| ITEMS[i].2.is_empty() || app.profile.feats.contains(ITEMS[i].2)).collect();
+    let cur = ITEMS.iter().position(|it| it.0 == o.item).unwrap_or(0);
+    let d = m.row(x, y, cw, "Item", ITEMS[cur].1);
+    if d != 0 {
+        let k = unlocked.iter().position(|&i| i == cur).unwrap_or(0) as i32;
+        let next = unlocked[((k + d).rem_euclid(unlocked.len() as i32)) as usize];
+        o.item = ITEMS[next].0.to_string();
+        changed = true;
+    }
+    y += 44.0;
+    let locked = ITEMS.len() - unlocked.len();
+    if locked > 0 {
+        m.ui.text(x, y, 13.0, Rgba(200, 204, 210, 255), &format!("{locked} more items unlock with feats."), Align::Left);
+        y += 24.0;
+    }
+    if changed {
+        let look = crate::player::outfit_look(&app.profile.outfit);
+        app.player.look = look;
+        app.player.item = app.profile.outfit.item.clone();
+        app.save_profile();
+        app.sfx.ui_move();
+    }
+    if m.button(x, (y + 10.0).min(h - 56.0), cw, 44.0, "BACK") || m.nav.back {
+        app.go(Screen::Title);
+    }
+}
+
+fn daily(m: &mut M, app: &mut App, w: f32, h: f32) {
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 170));
+    let (x, cw) = center_col(w);
+    let mut y = 18.0;
+    m.ui.text_shadow(w * 0.5, y, 30.0, YELLOW, "TODAY'S CHALLENGES", Align::Center);
+    y += 50.0;
+    let today = bt_engine::clock::today();
+    let p = &app.profile;
+    let fresh = p.daily.day != today;
+    for (k, &ci) in dailies(today).iter().enumerate() {
+        let c = &DAILY_POOL[ci];
+        let prog = if fresh { 0 } else { p.daily.progress[k] };
+        let done = !fresh && p.daily.done[k];
+        m.panel(x, y, cw, 64.0);
+        m.ui.text(x + 14.0, y + 12.0, 17.0, if done { Rgba(125, 255, 176, 255) } else { Rgba::WHITE }, c.text, Align::Left);
+        let frac = (prog as f32 / c.target as f32).clamp(0.0, 1.0);
+        m.ui.rect(x + 14.0, y + 42.0, cw - 28.0, 8.0, Rgba(255, 255, 255, 30));
+        m.ui.rect(x + 14.0, y + 42.0, (cw - 28.0) * frac, 8.0, if done { Rgba(125, 255, 176, 255) } else { YELLOW });
+        m.ui.text(x + cw - 14.0, y + 12.0, 14.0, Rgba(210, 214, 220, 255), &format!("{}/{}", prog.min(c.target), c.target), Align::Right);
+        y += 74.0;
+    }
+    m.ui.text(w * 0.5, y + 6.0, 16.0, Rgba::WHITE, &format!("Daily streak: {} (finish all three on consecutive days)", p.streak), Align::Center);
+    let _ = INK;
+    if m.button(x, h - 56.0, cw, 44.0, "BACK") || m.nav.back {
+        app.go(Screen::Title);
+    }
+}

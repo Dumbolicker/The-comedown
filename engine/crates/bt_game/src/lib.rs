@@ -10,3 +10,10 @@ pub mod save;
 pub mod settings;
 pub mod town;
 pub mod world;
+pub mod game;
+pub mod hud;
+pub mod menu;
+pub mod sound;
+pub mod platform;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod bot;
