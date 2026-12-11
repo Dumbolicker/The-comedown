@@ -29,7 +29,28 @@ enum Goal {
     Wander(Vec3),
 }
 
+/// What the bot did, kept across runs (each run gets a fresh brain).
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    /// Routes planned on the nav grid, and how many found none.
+    plans: usize,
+    plan_fails: usize,
+    /// Frames spent walking somewhere, and how many of those were on a planned route.
+    walk_frames: usize,
+    path_frames: usize,
+    /// Goals dropped because it got stuck on the way.
+    gave_up: usize,
+}
+
 struct Brain {
+    tally: Tally,
+    /// Off with `--no-routes`, for comparing against steering straight at everything.
+    routes: bool,
+    /// Its own copy of the town's nav grid (A* needs scratch space), routes round walls to the goal.
+    nav: Option<bt_engine::nav::NavGrid>,
+    path: Vec<(f32, f32)>,
+    path_for: Option<(Goal, Vec3)>,
+    replan_t: f32,
     goal: Goal,
     think_t: f32,
     held: HashSet<&'static str>,
@@ -43,12 +64,17 @@ struct Brain {
     fly_t: f32,
     rng: u64,
     pitch_goal: f32,
-    throws: usize,
 }
 
 impl Brain {
     fn new(seed: u64) -> Self {
         Brain {
+            tally: Tally::default(),
+            routes: true,
+            nav: None,
+            path: Vec::new(),
+            path_for: None,
+            replan_t: 0.0,
             goal: Goal::Wander(Vec3::ZERO),
             think_t: 0.0,
             held: HashSet::new(),
@@ -62,7 +88,6 @@ impl Brain {
             fly_t: 0.0,
             rng: seed | 1,
             pitch_goal: -0.15,
-            throws: 0,
         }
     }
 
@@ -108,18 +133,31 @@ impl Brain {
             .filter(|(i, _)| !self.banned(Goal::Stash(*i)))
             .min_by(|a, b| a.1.pos.distance(me).total_cmp(&b.1.pos.distance(me)));
         let clock = app.run.clock;
-        if let Some(held) = app.player.held {
-            // carry it to the nearest condemned structure that still stands, and throw
-            let _ = held;
+        if app.player.held.is_some() {
+            // carry it to the nearest condemned structure that still stands, if one is within reach, and throw it;
+            // otherwise throw it at someone nearby (the Person goal throws whatever is held)
             let s = app
                 .world
                 .structures
                 .iter()
                 .enumerate()
-                .filter(|(i, s)| s.condemned && !s.collapsed && !self.banned(Goal::Throw(*i)))
+                .filter(|(i, s)| s.condemned && !s.collapsed && !self.banned(Goal::Throw(*i)) && s.center.distance(me) < 70.0)
                 .min_by(|a, b| a.1.center.distance(me).total_cmp(&b.1.center.distance(me)));
             if let Some((i, _)) = s {
                 self.goal = Goal::Throw(i);
+                return;
+            }
+            let person = app
+                .people
+                .list
+                .iter()
+                .enumerate()
+                .filter(|(i, p)| !p.gone && p.down.is_none() && p.role != Role::Cop && !self.banned(Goal::Person(*i)))
+                .map(|(i, p)| (i, p.pos.distance(me)))
+                .filter(|(_, d)| *d < 40.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, _)) = person {
+                self.goal = Goal::Person(i);
                 return;
             }
         }
@@ -209,7 +247,10 @@ impl Brain {
                     let d = t - me;
                     let flat = Vec3::new(d.x, 0.0, d.z);
                     let dist = flat.length();
-                    yaw_to = Some(d.x.atan2(d.z));
+                    // walls in the way: follow a route on the nav grid (through doors and round corners) instead
+                    let steer = self.route(app, g, me, t, dist);
+                    let sd = steer - me;
+                    yaw_to = Some(sd.x.atan2(sd.z));
                     if dist > 10.0 {
                         self.held.insert("ShiftLeft");
                     }
@@ -241,10 +282,10 @@ impl Brain {
                             let disc = v.powi(4) - g * (g * dist * dist + 2.0 * rise * v * v);
                             let theta = if disc > 0.0 { ((v * v - disc.sqrt()) / (g * dist.max(0.5))).atan() } else { 0.7 };
                             self.pitch_goal = theta - 0.22f32.atan();
+                            yaw_to = Some(d.x.atan2(d.z));
                             let yaw_err = crate::game::wrap_angle(d.x.atan2(d.z) - app.player.look_yaw).abs();
                             if yaw_err < 0.06 && (self.pitch_goal - app.player.look_pitch).abs() < 0.06 {
                                 self.taps.push("Mouse0");
-                                self.throws += 1;
                                 self.think_t = 0.4;
                             }
                         }
@@ -263,6 +304,10 @@ impl Brain {
                 }
                 if want_move {
                     self.held.insert("KeyW");
+                    self.tally.walk_frames += 1;
+                    if !self.path.is_empty() {
+                        self.tally.path_frames += 1;
+                    }
                 }
             }
         }
@@ -274,6 +319,9 @@ impl Brain {
                 self.unstick_t = 0.8;
                 self.unstick_dir = if self.rand() < 0.5 { -1.0 } else { 1.0 };
                 if self.stuck_n >= 3 {
+                    self.tally.gave_up += 1;
+                    self.path.clear();
+                    self.path_for = None;
                     self.blacklist.push((self.goal, app.time + 25.0));
                     self.think_t = 0.0;
                     self.stuck_n = 0;
@@ -302,6 +350,38 @@ impl Brain {
             self.pitch_goal += (-0.15 - self.pitch_goal) * 0.02;
         }
         self.emit(raw, dx, dy);
+    }
+
+    /// Where to head for target `t`: straight at it when nothing fixed is in the way, otherwise the next waypoint of
+    /// a route planned on the nav grid (replanned when the goal moves 2 m, or every 2 s).
+    fn route(&mut self, app: &App, g: Goal, me: Vec3, t: Vec3, dist: f32) -> Vec3 {
+        self.replan_t -= DT;
+        let eye = Vec3::Y * 0.9;
+        if !self.routes || dist < 2.5 || app.world.clear_line(me + eye, t + eye) {
+            self.path.clear();
+            return t;
+        }
+        let stale = match self.path_for {
+            Some((pg, pt)) => pg != g || pt.distance(t) > 2.0 || self.replan_t <= 0.0,
+            None => true,
+        };
+        if stale {
+            let nav = self.nav.get_or_insert_with(|| app.world.nav.clone());
+            self.tally.plans += 1;
+            self.path = nav.find_path((me.x, me.z), (t.x, t.z), 30_000).unwrap_or_default();
+            if self.path.is_empty() {
+                self.tally.plan_fails += 1;
+            }
+            self.path_for = Some((g, t));
+            self.replan_t = 2.0;
+        }
+        while self.path.len() > 1 && Vec3::new(self.path[0].0 - me.x, 0.0, self.path[0].1 - me.z).length() < 1.0 {
+            self.path.remove(0);
+        }
+        match self.path.first() {
+            Some(&(x, z)) => Vec3::new(x, t.y, z),
+            None => t,
+        }
     }
 
     fn emit(&mut self, raw: &mut RawInput, dx: f32, dy: f32) {
@@ -575,7 +655,9 @@ pub fn main(args: &[String]) {
     app.go(Screen::Title);
     app.new_run();
 
+    let routes = !args.iter().any(|a| a == "--no-routes");
     let mut brain = Brain::new(seed);
+    brain.routes = routes;
     let mut anomalies: Vec<String> = Vec::new();
     let mut csv = String::from(
         "t,sim_ms_avg,sim_ms_max,items,lights,bodies,awake,debris,particles,people,down,cops,px,py,pz,speed,grounded,clock,chaos,stars,effects,screen\n",
@@ -596,7 +678,7 @@ pub fn main(args: &[String]) {
     let mut stuck_t = 0.0f32;
     let mut max_alt = 0.0f32;
     let mut prev_stats = app.run.stats.clone();
-    let mut throws = 0usize;
+    let (mut thrown, mut aimed, mut dropped, mut lost, mut went_off, mut held_prop) = (0usize, 0usize, 0usize, 0usize, 0usize, None::<usize>);
     // what the bot spent its time on, and how often it got something in its hands
     let mut goal_secs = [0.0f32; 6];
     let (mut grabs, mut was_holding) = (0usize, false);
@@ -627,7 +709,10 @@ pub fn main(args: &[String]) {
             ));
             runs += 1;
             app.new_run();
+            let tally = brain.tally;
             brain = Brain::new(seed + runs as u64);
+            brain.tally = tally;
+            brain.routes = routes;
             prev_stats = app.run.stats.clone();
             last_pos = app.player.pos;
         }
@@ -654,7 +739,6 @@ pub fn main(args: &[String]) {
         sec.sim_ms.push(ms);
         all_ms.push(ms);
         t += DT;
-        throws = brain.throws;
         goal_secs[match brain.goal {
             Goal::Stash(_) => 0,
             Goal::Person(_) => 1,
@@ -667,6 +751,23 @@ pub fn main(args: &[String]) {
         if holding && !was_holding {
             grabs += 1;
         }
+        // a release: thrown (left faster than 5 m/s), went off in the hands (a tank: no body left), lost in a fall, or
+        // just dropped
+        if let (Some(pi), None) = (held_prop, app.player.held) {
+            let body = app.world.props.get(pi).and_then(|p| app.world.physics.world.bodies.get(p.body));
+            match body.map(|b| b.linvel().length()) {
+                None => went_off += 1,
+                Some(v) if v > 5.0 => {
+                    thrown += 1;
+                    if matches!(brain.goal, Goal::Throw(_)) {
+                        aimed += 1;
+                    }
+                }
+                _ if app.player.flop.is_some() => lost += 1,
+                _ => dropped += 1,
+            }
+        }
+        held_prop = app.player.held;
         was_holding = holding;
 
         // sound: feed this frame's commands to the synth and render 1/60 s
@@ -878,7 +979,19 @@ pub fn main(args: &[String]) {
         let avg = shots.iter().map(|s| s.1).sum::<f32>() / shots.len() as f32;
         let _ = writeln!(report, "screenshots: {} (render+readback {:.0} ms each on this machine's software GPU)", shots.len(), avg);
     }
-    let _ = writeln!(report, "highest point reached: {max_alt:.1} m; grabs: {grabs}; aimed throws: {throws}");
+    let tl = brain.tally;
+    let _ = writeln!(
+        report,
+        "highest point reached: {max_alt:.1} m; grabs: {grabs}, thrown {thrown} ({aimed} aimed at walls), lost in a fall {lost}, went off in the hands {went_off}, dropped {dropped}"
+    );
+    let _ = writeln!(
+        report,
+        "bot routes: {} planned on the nav grid ({} found none); on a route {:.0}% of its walking; goals given up as stuck: {}",
+        tl.plans,
+        tl.plan_fails,
+        100.0 * tl.path_frames as f32 / tl.walk_frames.max(1) as f32,
+        tl.gave_up
+    );
     let _ = writeln!(
         report,
         "time on goals: stash {:.0} s, person {:.0} s, prop {:.0} s, throw {:.0} s, fly {:.0} s, wander {:.0} s",

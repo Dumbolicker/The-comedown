@@ -156,8 +156,17 @@ stash inside (it steers straight, no paths); a first-person frame was all wall.
       Round 2 for comparison: RMS median 0.038; now 0.073 on desktop.
 
 ### Review bot
-- [ ] It follows paths on the nav grid (through doors) instead of steering straight at goals behind walls
-- [ ] More of its grabs end in a throw
+- [x] It follows routes on the nav grid (A* on its own copy; replanned when the goal moves 2 m or every 2 s) whenever a
+      wall stands between it and its goal. Four seeds x 240 s, routes against steering straight (`--no-routes`):
+      grabs 54 / 38, panels broken 167 / 119, knockdowns 68 / 41, on a route 34-51% of its walking, 0 routes
+      not found. Goals given up as stuck stayed at 10 / 10: what still stops it is not walls (props, roof edges).
+- [x] More of its grabs end in a throw: it only carries a prop to a condemned building within 70 m, and otherwise
+      throws it at someone nearby. Four seeds: 44 of 54 grabs thrown (81%), all at walls; 8 dropped, 1 lost in a fall,
+      1 tank went off in the hands (round 2: 1 throw from 6 grabs).
+- [x] Found on the way: a propane tank going off in the hands crashed the game once blasts threw the player (letting
+      go set the velocity of a body the blast had removed). The release now checks the prop is still there and the
+      physics setter ignores removed bodies. `a_tank_that_goes_off_in_the_hands_throws_the_player` fails without the
+      fix (panic) and passes with it.
 
 ## Round 3 review
 Written when round 3's fixes are in.

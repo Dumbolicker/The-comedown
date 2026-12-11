@@ -1171,8 +1171,8 @@ pub fn build(seed: u64) -> Town {
         };
         b.deco(Vec3::new((x0 + x1) * 0.5, 0.005, (z0 + z1) * 0.5), Vec3::new(BLOCK - 0.05, 0.02, BLOCK - 0.05), lot.0, lot.1);
         b.sidewalks(x0, z0, x1, z1);
-        b.lamp(x0 + 0.6, z0 + 0.6, CURB, -0.7071, -0.7071);
-        b.lamp(x1 - 0.6, z1 - 0.6, CURB, 0.7071, 0.7071);
+        b.lamp(x0 + 0.6, z0 + 0.6, CURB, -std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+        b.lamp(x1 - 0.6, z1 - 0.6, CURB, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
         let hyd = Vec3::new(x1 - 0.8, CURB, z0 + 0.8);
         b.column(hyd + Vec3::new(0.0, 0.35, 0.0), 0.7, 0.14, rgb(0xd23b2f), Pattern::Metal);
         let can_x = x0 + b.rng.range(6.0, BLOCK - 6.0);

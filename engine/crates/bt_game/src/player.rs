@@ -670,6 +670,10 @@ impl Player {
     fn release(&mut self, world: &mut World, pi: usize, vel: Vec3) {
         self.held = None;
         self.dragging = false;
+        // a propane tank that went off in the hands has no body left to let go of
+        if world.props[pi].gone || world.physics.world.bodies.get(world.props[pi].body).is_none() {
+            return;
+        }
         let p = &mut world.props[pi];
         p.held = false;
         if let Some(c) = world.physics.world.colliders.get_mut(p.collider) {

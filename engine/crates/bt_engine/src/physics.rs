@@ -188,8 +188,11 @@ impl Physics {
         self.world.bodies[body].mass()
     }
 
+    /// Sets a body's velocity; a body that has been removed (blown up, cleared away) is left alone.
     pub fn set_velocity(&mut self, body: RigidBodyHandle, v: Vec3) {
-        self.world.bodies[body].set_linvel(v, true);
+        if let Some(b) = self.world.bodies.get_mut(body) {
+            b.set_linvel(v, true);
+        }
     }
 
     /// How hard a contact from the last step was, in joules: the impulse's work on `body` (J²/2m), capped at the

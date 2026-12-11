@@ -7,6 +7,7 @@
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+#[derive(Clone)]
 pub struct NavGrid {
     pub x0: f32,
     pub z0: f32,

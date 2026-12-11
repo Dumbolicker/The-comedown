@@ -619,3 +619,32 @@ fn popups_and_bubbles_never_pile_up() {
     assert!(rects.len() >= 4 + 3 + 8, "expected the panels, 3 bubbles and 8 popups, got {}", rects.len());
     assert!(bad.is_empty(), "overlapping boxes: {bad:?} in {rects:?}");
 }
+
+/// A propane tank that goes off in the hands: the player is thrown and lets go of nothing (it's gone), and the game
+/// carries on. (This crashed the review bot once blasts started throwing the player.)
+#[test]
+fn a_tank_that_goes_off_in_the_hands_throws_the_player() {
+    let mut a = app(47);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    let tank = (0..a.world.props.len()).find(|&i| a.world.defs[a.world.props[i].def].explosive && !a.world.props[i].gone).expect("a propane tank");
+    // set it down just in front of the player and pick it up the way a person does: face it, press E
+    let at = a.player.pos + a.player.forward() * 1.1 + Vec3::Y * 0.5;
+    let body = a.world.props[tank].body;
+    a.world.physics.world.bodies[body].set_translation(at, true);
+    a.world.physics.world.bodies[body].set_linvel(Vec3::ZERO, true);
+    frames(&mut a, 20, &[], &[]);
+    frames(&mut a, 2, &[], &["KeyE"]);
+    frames(&mut a, 10, &[], &[]);
+    assert_eq!(a.player.held, Some(tank), "the player should be holding the tank");
+    // walking with it (a still player lets go with no velocity, which never touched the missing body)
+    frames(&mut a, 20, &["KeyW"], &[]);
+    a.world.props[tank].fuse = 0.001;
+    frames(&mut a, 2, &["KeyW"], &[]);
+    println!("tank went off in the hands: booms {}, held {:?}, thrown {}", a.world.stats.booms, a.player.held, a.player.flop.is_some());
+    assert_eq!(a.world.stats.booms, 1);
+    assert!(a.player.held.is_none());
+    assert!(a.player.flop.is_some(), "the blast should throw the player");
+    frames(&mut a, 60 * 4, &[], &[]);
+}
