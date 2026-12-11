@@ -25,6 +25,8 @@ pub fn groups(member: Group, filter: Group) -> InteractionGroups {
 }
 
 /// Rubble kept at once; the oldest pieces go first.
+/// How strong a condemned structure's panels are next to sound ones.
+pub const CONDEMNED_STRENGTH: f32 = 0.2;
 pub const DEBRIS_CAP: usize = 260;
 /// Particles kept at once.
 pub const PARTICLE_CAP: usize = 700;
@@ -293,7 +295,17 @@ impl World {
         for (si, spec) in town.structures.iter().enumerate() {
             let mut walls = Vec::new();
             for (wi, ws) in spec.walls.iter().enumerate() {
-                let wall = Wall::build(&mut physics, ws.start, ws.yaw, ws.cols, ws.rows, ws.panel, ws.thickness, |c, r| ws.mat(c, r));
+                let mut wall = Wall::build(&mut physics, ws.start, ws.yaw, ws.cols, ws.rows, ws.panel, ws.thickness, |c, r| ws.mat(c, r));
+                if spec.condemned {
+                    // condemned means rotten: water-damaged studs and loose mortar give way at under a third of the
+                    // fifth of the sound strength: 180 J per m² of wood, about a hard kick (a thrown 10-30 kg prop carries up to
+                    // 450 J; sound wood takes 900 J per m²)
+                    for p in wall.panels.iter_mut() {
+                        if p.material.name != "glass" {
+                            p.strength *= CONDEMNED_STRENGTH;
+                        }
+                    }
+                }
                 for p in &wall.panels {
                     owners.insert(p.collider, Owner::Panel(si, wi));
                 }
@@ -433,12 +445,17 @@ impl World {
         self.physics.world.cast_ray(&ray, max, true, filter).map(|(c, t)| (t, self.owners.get(&c).copied()))
     }
 
-    /// One fixed tick. `world_scale` slows or speeds the world (slow motion, time-lapse).
-    /// `movers` are positions of everyone who can open doors.
-    pub fn step(&mut self, world_scale: f32, movers: &[Vec3]) {
+    /// Starts a game tick: clears last tick's events, hits and blasts, before the player or anyone can add this
+    /// tick's.
+    pub fn begin_tick(&mut self) {
         self.events.clear();
         self.body_hits.clear();
         self.blasts.clear();
+    }
+
+    /// One fixed tick. `world_scale` slows or speeds the world (slow motion, time-lapse).
+    /// `movers` are positions of everyone who can open doors.
+    pub fn step(&mut self, world_scale: f32, movers: &[Vec3]) {
         let dt = DT * world_scale;
         self.time += dt;
         if world_scale > 1.5 {
@@ -1208,6 +1225,7 @@ mod tests {
         let moving = w.props.iter().filter(|p| w.physics.velocity(p.body).length() > 0.3).count();
         let t1 = std::time::Instant::now();
         for _ in 0..60 {
+            w.begin_tick();
             w.step(1.0, &[]);
         }
         let step_ms = t1.elapsed().as_secs_f32() * 1000.0 / 60.0;
@@ -1220,6 +1238,7 @@ mod tests {
         let standing_before: usize = w.structures[si].walls.iter().map(|x| x.wall.standing()).sum();
         w.explode(c, 2.0);
         for _ in 0..120 {
+            w.begin_tick();
             w.step(1.0, &[]);
         }
         let standing_after: usize = w.structures[si].walls.iter().map(|x| x.wall.standing()).sum();
@@ -1234,10 +1253,12 @@ mod tests {
         let d = &w.doors[0];
         let mid = d.spec.hinge + Quat::from_rotation_y(d.spec.yaw) * Vec3::new(0.5, 0.0, 0.0);
         for _ in 0..40 {
+            w.begin_tick();
             w.step(1.0, &[mid + Vec3::new(0.0, 0.0, 1.0)]);
         }
         let open = w.doors[0].angle;
         for _ in 0..180 {
+            w.begin_tick();
             w.step(1.0, &[]);
         }
         let closed = w.doors[0].angle;

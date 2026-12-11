@@ -19,7 +19,15 @@ pub struct MenuState {
     /// Waiting for a key for this action and slot.
     pub capture: Option<(Action, usize)>,
     pub scroll: f32,
-    last_pointer: Option<(f32, f32)>,
+    /// Where the pointer was last frame; kept across screens so a resting mouse doesn't pick a button.
+    pub(crate) last_pointer: Option<(f32, f32)>,
+}
+
+impl MenuState {
+    /// A new screen's state that remembers where the pointer rests (so it doesn't select whatever is under it).
+    pub fn fresh(&self) -> MenuState {
+        MenuState { last_pointer: self.last_pointer, ..Default::default() }
+    }
 }
 
 /// One frame of an immediate-mode menu: widgets register in order and the selection moves among them.
@@ -142,6 +150,8 @@ pub fn draw(ui: &mut Ui, app: &mut App, nav: &MenuNav) {
     }
     let mut m = M { ui, nav, sel, n: 0, hover_moved: pointer_moved, clicked: false, moved: false };
     let (w, h) = (m.ui.w(), m.ui.h());
+    let screen = app.screen;
+    let tab = app.menu.tab;
     match app.screen {
         Screen::Warning => warning(&mut m, app, w, h),
         Screen::Title => title(&mut m, app, w, h),
@@ -156,8 +166,13 @@ pub fn draw(ui: &mut Ui, app: &mut App, nav: &MenuNav) {
     if m.moved {
         app.sfx.ui_move();
     }
-    app.menu.count = m.n;
-    app.menu.sel = m.sel;
+    // a button that switched screens (or tabs) has already given the new one a fresh state: keep it
+    if app.screen == screen && app.menu.tab == tab && app.menu.capture.is_none() {
+        app.menu.count = m.n;
+        app.menu.sel = m.sel;
+    } else if app.screen == screen && app.menu.tab != tab {
+        app.menu.sel = 0;
+    }
 }
 
 fn center_col(w: f32) -> (f32, f32) {
@@ -465,7 +480,7 @@ fn settings(m: &mut M, app: &mut App, w: f32, h: f32) {
         app.save_settings();
         let back = app.back_to;
         app.screen = back;
-        app.menu = MenuState::default();
+        app.menu = app.menu.fresh();
         app.sfx.ui_back();
     }
 }

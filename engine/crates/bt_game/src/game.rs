@@ -262,7 +262,7 @@ impl App {
         }
         self.save_profile();
         self.screen = Screen::Results;
-        self.menu = MenuState::default();
+        self.menu = self.menu.fresh();
         self.sfx.comedown();
     }
 
@@ -298,7 +298,7 @@ impl App {
             Screen::Play => {
                 if ctl.pause {
                     self.screen = Screen::Pause;
-                    self.menu = MenuState::default();
+                    self.menu = self.menu.fresh();
                     self.sfx.ui_back();
                 } else if ctl.restart {
                     self.new_run();
@@ -382,7 +382,10 @@ impl App {
 
     /// One fixed 1/60 s tick of the whole game.
     pub fn tick(&mut self, c: &Controls) {
-        let mods = self.run.mods();
+        self.world.begin_tick();
+        self.people.begin_tick();
+        let mut mods = self.run.mods();
+        mods.assist = self.settings.aim_assist;
         let ws = self.run.world_scale();
         let ps = if self.run.comedown > 0.0 { 0.8 } else { 1.0 };
         self.sfx.voice = if mods.gravity < 0.5 { 1.8 } else { 1.0 };
@@ -1102,7 +1105,7 @@ impl App {
     pub fn focus_lost(&mut self) {
         if self.screen == Screen::Play {
             self.screen = Screen::Pause;
-            self.menu = MenuState::default();
+            self.menu = self.menu.fresh();
         }
     }
 
@@ -1111,7 +1114,7 @@ impl App {
             self.back_to = self.screen;
         }
         self.screen = s;
-        self.menu = MenuState::default();
+        self.menu = self.menu.fresh();
     }
 }
 

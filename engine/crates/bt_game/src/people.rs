@@ -387,9 +387,14 @@ impl People {
         }
     }
 
+    /// Starts a game tick: clears last tick's events. Called before anything (the player's tackles included) can
+    /// add this tick's.
+    pub fn begin_tick(&mut self) {
+        self.events.clear();
+    }
+
     /// One fixed tick of everyone. `dt` is world time (slow motion makes people slow too).
     pub fn update(&mut self, world: &mut World, dt: f32, cam: Vec3) {
-        self.events.clear();
         self.tick = self.tick.wrapping_add(1);
         self.bust_immune -= dt;
         // hits from the world
@@ -901,8 +906,10 @@ mod tests {
         let spawn = w.town.spawn;
         let t0 = std::time::Instant::now();
         for _ in 0..300 {
-            people.update(&mut w, 1.0 / 60.0, spawn);
+            w.begin_tick();
+            people.begin_tick();
             w.step(1.0, &[]);
+            people.update(&mut w, 1.0 / 60.0, spawn);
         }
         let ms = t0.elapsed().as_secs_f32() * 1000.0 / 300.0;
         let walkers: Vec<usize> = (0..people.list.len()).filter(|&i| people.list[i].role == Role::Walker).collect();
@@ -916,8 +923,10 @@ mod tests {
         people.knock(&mut w, i, Vec3::new(6.0, 3.0, 0.0), true, None);
         let mut up_after = None;
         for k in 0..900 {
-            people.update(&mut w, 1.0 / 60.0, spawn);
+            w.begin_tick();
+            people.begin_tick();
             w.step(1.0, &[]);
+            people.update(&mut w, 1.0 / 60.0, spawn);
             if people.list[i].down.is_none() {
                 up_after = Some(k as f32 / 60.0);
                 break;

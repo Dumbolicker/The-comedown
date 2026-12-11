@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Borrowed Time (own engine)</title>
+<meta name="description" content="Borrowed Time on its own Rust engine: a physics-sandbox satire for adults (18+). Every substance in it is made up.">
+<meta name="theme-color" content="#101218">
+<style>
+  :root { color-scheme: dark; }
+  html, body { margin: 0; height: 100%; background: #101218; overflow: hidden; overscroll-behavior: none; }
+  #bt-canvas { display: block; width: 100vw !important; height: 100vh !important; height: 100dvh !important; outline: none; touch-action: none; -webkit-user-select: none; user-select: none; }
+  #bt-loading, #bt-error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center;
+    font: 600 18px/1.4 system-ui, sans-serif; color: #ffd34d; background: #101218; }
+  #bt-error { display: none; color: #ffb0b0; }
+  #bt-loading small { display: block; margin-top: 8px; font-weight: 400; font-size: 13px; color: #c9ced6; }
+</style>
+</head>
+<body>
+<canvas id="bt-canvas" tabindex="0"></canvas>
+<div id="bt-loading"><div>BORROWED TIME<small>Loading… Satire for adults (18+). Every substance in it is made up.</small></div></div>
+<div id="bt-error" role="alert"></div>
+<noscript>Borrowed Time needs JavaScript and WebGL2.</noscript>
+<script type="module">
+  import init, { bt_state } from "./pkg/bt_game.js";
+  const canvas = document.getElementById("bt-canvas");
+  const loading = document.getElementById("bt-loading");
+  const err = document.getElementById("bt-error");
+  window.bt_state = () => { try { return JSON.parse(bt_state() || "{}"); } catch { return {}; } };
+  canvas.addEventListener("pointerdown", () => canvas.focus());
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  try {
+    await init();
+    canvas.focus();
+    const ready = () => { if (bt_state()) { loading.remove(); } else { requestAnimationFrame(ready); } };
+    ready();
+  } catch (e) {
+    loading.remove();
+    err.textContent = "Couldn't start the game: " + e;
+    err.style.display = "flex";
+  }
+</script>
+</body>
+</html>

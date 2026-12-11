@@ -48,11 +48,13 @@ pub struct Mods {
     /// 0..1: shaky controls (the shakes, juggernaut's sway).
     pub wobble: f32,
     pub hit: f32,
+    /// The aim-assist setting: tackles and throws bend a little toward the person they're nearly aimed at.
+    pub assist: bool,
 }
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { speed: 1.0, gravity: 1.0, jugg: false, jelly: false, glitch: false, magnet: false, object: false, focus: false, folded: false, wobble: 0.0, hit: 1.0 }
+        Self { speed: 1.0, gravity: 1.0, jugg: false, jelly: false, glitch: false, magnet: false, object: false, focus: false, folded: false, wobble: 0.0, hit: 1.0, assist: false }
     }
 }
 
@@ -96,6 +98,8 @@ pub struct Player {
     pub tackle_t: f32,
     pub tackle_cd: f32,
     pub tackle_dir: Vec3,
+    /// A tackle pressed up to 0.2 s before the cooldown ends still happens (input buffering).
+    pub tackle_buffer: f32,
     pub held: Option<usize>,
     pub dragging: bool,
     pub flop: Option<Ragdoll>,
@@ -196,6 +200,7 @@ impl Player {
             fall_from: at.y,
             tackle_t: 0.0,
             tackle_cd: 0.0,
+            tackle_buffer: 0.0,
             tackle_dir: Vec3::Z,
             held: None,
             dragging: false,
@@ -260,6 +265,7 @@ impl Player {
         self.events.clear();
         self.time += dt;
         self.tackle_cd -= dt;
+        self.tackle_buffer -= dt;
         self.holler_cd -= dt;
         self.holler_t -= dt;
         // look
@@ -377,7 +383,8 @@ impl Player {
             }
         }
         if self.flying {
-            let target_vy = if c.jump { if self.pos.y < CEILING { CLIMB } else { 0.0 } } else { -GLIDE };
+            // climbing eases into the ceiling instead of overshooting it
+            let target_vy = if c.jump { ((CEILING - self.pos.y) * 1.5).clamp(-GLIDE, CLIMB) } else { -GLIDE };
             vy += (target_vy - vy) * (3.0 * dt).min(1.0);
             self.fly_time += dt;
         } else if !self.grounded {
@@ -389,19 +396,25 @@ impl Player {
         self.vel = Vec3::new(new_flat.x, vy, new_flat.z);
 
         // tackle or throw
-        if c.tackle && !frozen {
+        if c.tackle && self.held.is_none() && self.tackle_cd > 0.0 {
+            self.tackle_buffer = 0.2;
+        }
+        let tackle = c.tackle || (self.tackle_buffer > 0.0 && self.tackle_cd <= 0.0);
+        if tackle && !frozen {
             if let Some(pi) = self.held {
                 self.throw(world, pi, people, m);
             } else if self.tackle_cd <= 0.0 {
                 let mut dir = if dir_in.length() > 0.2 { dir_in.normalize() } else { self.forward() };
-                if m.focus {
-                    if let Some(t) = auto_aim(self.pos, dir, people) {
-                        dir = t;
-                    }
+                let cone = if m.focus { Some((25.0, 30.0)) } else if m.assist { Some((14.0, 6.0)) } else { None };
+                if let Some((deg, range)) = cone
+                    && let Some(t) = auto_aim(self.pos, dir, people, deg, range)
+                {
+                    dir = Vec3::new(t.x, 0.0, t.z).normalize_or(dir);
                 }
                 self.tackle_dir = dir;
                 self.tackle_t = 0.42;
                 self.tackle_cd = 0.75;
+                self.tackle_buffer = 0.0;
                 self.tackle_hits.clear();
                 if self.grounded {
                     self.vel.y = 2.2;
@@ -656,11 +669,11 @@ impl Player {
             // from behind the shoulder the camera looks down at the player; throw a little higher than that
             aim = (aim + Vec3::Y * 0.22).normalize();
         }
-        if m.focus {
-            let p = self.pos;
-            if let Some(t) = auto_aim(p, aim, people) {
-                aim = (t + Vec3::Y * 0.12).normalize();
-            }
+        let cone = if m.focus { Some((25.0, 30.0)) } else if m.assist { Some((8.0, 25.0)) } else { None };
+        if let Some((deg, range)) = cone
+            && let Some(t) = auto_aim(self.pos, aim, people, deg, range)
+        {
+            aim = (t + Vec3::Y * 0.12).normalize();
         }
         let speed = (2.0 * THROW_J * m.hit / mass).sqrt().min(18.0 * m.hit.min(1.5));
         let v = aim * speed + Vec3::new(self.vel.x, 0.0, self.vel.z) * 0.5;
@@ -855,7 +868,8 @@ impl Player {
 }
 
 /// With FOCUS: the nearest person in a 25° cone within 30 m.
-fn auto_aim(from: Vec3, dir: Vec3, people: &People) -> Option<Vec3> {
+/// The direction to the nearest standing person within `deg` degrees of `dir` and `range` metres.
+fn auto_aim(from: Vec3, dir: Vec3, people: &People, deg: f32, range: f32) -> Option<Vec3> {
     let mut best: Option<(f32, Vec3)> = None;
     for p in &people.list {
         if p.down.is_some() || p.gone {
@@ -863,11 +877,13 @@ fn auto_aim(from: Vec3, dir: Vec3, people: &People) -> Option<Vec3> {
         }
         let to = p.pos + Vec3::Y * 1.0 - (from + Vec3::Y * 1.3);
         let d = to.length();
-        if d > 30.0 || d < 0.5 {
+        if d > range || d < 0.5 {
             continue;
         }
         let n = to / d;
-        if n.dot(dir) > 25f32.to_radians().cos() && best.is_none_or(|b| d < b.0) {
+        let flat_dir = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+        let flat_n = Vec3::new(n.x, 0.0, n.z).normalize_or_zero();
+        if flat_n.dot(flat_dir) > deg.to_radians().cos() && best.is_none_or(|b| d < b.0) {
             best = Some((d, n));
         }
     }

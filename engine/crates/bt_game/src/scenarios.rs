@@ -1,0 +1,238 @@
+//! Whole-game scenarios driven through the same input a person uses (keys, mouse), checked against the brief's
+//! numbers: tackles knock people down, thrown props break condemned walls, the player's body never does, stashes
+//! buy time, jumps and flight reach the heights they should.
+
+use bt_engine::physics::{DT, Vec3};
+
+use crate::game::{App, Screen};
+use crate::input::RawInput;
+use crate::people::Role;
+use crate::save::MemStore;
+
+fn app(seed: u64) -> App {
+    let mut a = App::new(Box::new(MemStore::default()), false, false, seed);
+    a.settings.warning_seen = true;
+    a.profile.tutorial_done = true;
+    a.new_run();
+    // keep the scenarios about one thing: no stash effects running, the clock topped up
+    a.run.clock = 200.0;
+    a
+}
+
+/// Runs `n` frames holding `keys`, tapping `taps` on the first frame.
+fn frames(a: &mut App, n: usize, keys: &[&str], taps: &[&str]) {
+    for f in 0..n {
+        let mut raw = RawInput { pointer_locked: true, ..Default::default() };
+        for k in keys {
+            raw.held.insert(k.to_string());
+            if f == 0 {
+                raw.pressed.push(k.to_string());
+            }
+        }
+        if f == 0 {
+            for k in taps {
+                raw.held.insert(k.to_string());
+                raw.pressed.push(k.to_string());
+            }
+        }
+        a.update(&raw, DT, 1280, 720, 1.0);
+        a.run.clock = a.run.clock.max(100.0);
+    }
+}
+
+/// Puts the player at `at` (on the ground there) looking along `yaw`.
+fn place(a: &mut App, at: Vec3, yaw: f32) {
+    let y = a.world.ground_y(at.x, at.z, at.y + 3.0);
+    let p = Vec3::new(at.x, y + 0.01, at.z);
+    a.player.reset(&mut a.world, p, yaw);
+    frames(a, 3, &[], &[]);
+}
+
+fn yaw_to(from: Vec3, to: Vec3) -> f32 {
+    let d = to - from;
+    d.x.atan2(d.z)
+}
+
+#[test]
+fn tackle_knocks_down_a_walker() {
+    let mut a = app(3);
+    let mut hit = 0;
+    for attempt in 0..4 {
+        let (i, pos, yaw) = a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).map(|(i, p)| (i, p.pos, p.yaw)).nth(attempt).expect("a walker");
+        // 2.4 m behind them on the path they're walking
+        let back = pos - Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 2.4;
+        place(&mut a, back, yaw_to(back, pos));
+        let before = a.run.stats.knockdowns;
+        let target = a.people.list[i].pos;
+        a.player.look_yaw = yaw_to(a.player.pos, target);
+        frames(&mut a, 40, &["KeyW"], &["Mouse0"]);
+        if a.run.stats.knockdowns > before {
+            hit += 1;
+        }
+        frames(&mut a, 30, &[], &[]);
+    }
+    println!("tackles that connected: {hit}/4");
+    assert!(hit >= 3, "a tackle from 2.4 m behind a walker should knock them down ({hit}/4 did)");
+}
+
+#[test]
+fn thrown_props_break_condemned_walls_and_the_body_does_not() {
+    let mut a = app(5);
+    let (si, center) = a.world.structures.iter().enumerate().find(|(_, s)| s.condemned && !s.walls.is_empty()).map(|(i, s)| (i, s.center)).expect("a condemned structure");
+    // the nearest standing panel of its first wall, and a spot 3.5 m out from it
+    let wall = &a.world.structures[si].walls[0].wall;
+    let panel = wall.panels.iter().find(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0).expect("a panel");
+    let (ppos, prot) = a.world.physics.pose(panel.body);
+    // straight out from the wall, on the outside
+    let mut out = prot * Vec3::Z;
+    if out.dot(ppos - center) < 0.0 {
+        out = -out;
+    }
+    let stand = ppos + out * 3.5;
+    let before = a.world.structures[si].walls.iter().map(|w| w.wall.standing()).sum::<usize>();
+
+    // 1. sprinting into it with the body: nothing breaks
+    place(&mut a, ppos + out * 9.0, yaw_to(ppos + out * 9.0, ppos));
+    a.player.look_yaw = yaw_to(a.player.pos, ppos);
+    frames(&mut a, 120, &["KeyW", "ShiftLeft"], &[]);
+    let after_body = a.world.structures[si].walls.iter().map(|w| w.wall.standing()).sum::<usize>();
+    println!("body: {before} panels standing before, {after_body} after sprinting into the wall");
+    assert_eq!(after_body, before, "the player's body must never break a condemned wall");
+
+    // 2. a 30 kg crate thrown at it: something breaks
+    place(&mut a, stand, yaw_to(stand, ppos));
+    let crate_i = a.world.props.iter().enumerate().filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable).map(|(i, _)| i).min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32).expect("a liftable prop");
+    let in_front = a.player.pos + a.player.forward() * 1.0 + Vec3::Y * 0.6;
+    let body = a.world.props[crate_i].body;
+    a.world.physics.world.bodies[body].set_translation(in_front, true);
+    a.world.physics.world.bodies[body].set_linvel(Vec3::ZERO, true);
+    frames(&mut a, 2, &[], &[]);
+    a.player.look_yaw = yaw_to(a.player.pos, ppos);
+    frames(&mut a, 10, &[], &["KeyE"]);
+    assert_eq!(a.player.held, Some(crate_i), "E should pick up the {} kg {}", a.world.def_of(crate_i).mass, a.world.def_of(crate_i).name);
+    a.player.look_pitch = 0.05;
+    frames(&mut a, 90, &[], &["Mouse0"]);
+    let after_throw = a.world.structures[si].walls.iter().map(|w| w.wall.standing()).sum::<usize>();
+    println!("throw: a {:.0} kg {} took {} panels out ({} -> {})", a.world.def_of(crate_i).mass, a.world.def_of(crate_i).name, after_body - after_throw, after_body, after_throw);
+    assert!(after_throw < after_body, "a thrown {} should break a condemned wall", a.world.def_of(crate_i).name);
+}
+
+#[test]
+fn a_stash_buys_time_and_starts_its_effect() {
+    let mut a = app(9);
+    a.run.clock = 50.0;
+    let s = a.run.stashes[0].pos;
+    place(&mut a, s - Vec3::new(0.0, 0.0, 1.5), 0.0);
+    let clock = a.run.clock;
+    frames(&mut a, 40, &["KeyW"], &[]);
+    println!("stashes {}, clock {clock:.1} -> {:.1}, effects {}", a.run.stats.stashes, a.run.clock, a.run.effects.len());
+    assert_eq!(a.run.stats.stashes, 1, "walking over a stash takes it");
+    assert!(!a.run.effects.is_empty(), "taking a stash starts its effect");
+}
+
+#[test]
+fn jump_double_jump_and_the_flight_ceiling() {
+    let mut a = app(13);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    let ground = a.player.pos.y;
+    // one jump
+    let mut top: f32 = 0.0;
+    frames(&mut a, 1, &[], &["Space"]);
+    for _ in 0..60 {
+        frames(&mut a, 1, &[], &[]);
+        top = top.max(a.player.pos.y - ground);
+    }
+    println!("jump apex {top:.2} m (brief: about 1.0 m)");
+    assert!((0.85..1.2).contains(&top), "jump apex {top:.2} m");
+    frames(&mut a, 30, &[], &[]);
+    // jump, then jump again near the top
+    let mut top2: f32 = 0.0;
+    for f in 0..80 {
+        // a press is one frame; a person lets go in between
+        let mut raw = RawInput { pointer_locked: true, ..Default::default() };
+        if f == 0 || f == 20 {
+            raw.held.insert("Space".into());
+            raw.pressed.push("Space".into());
+        }
+        a.update(&raw, DT, 1280, 720, 1.0);
+        top2 = top2.max(a.player.pos.y - ground);
+    }
+    println!("double jump apex {top2:.2} m (brief: about 1.8 m)");
+    assert!(top2 > top + 0.5, "the double jump should go clearly higher ({top2:.2} vs {top:.2})");
+    frames(&mut a, 60, &[], &[]);
+    // hold to fly for 20 s
+    let mut high: f32 = 0.0;
+    let mut climb: f32 = 0.0;
+    let mut prev = a.player.pos.y;
+    for f in 0..1200 {
+        frames(&mut a, 1, &["Space"], &[]);
+        high = high.max(a.player.pos.y);
+        if (90..150).contains(&f) {
+            climb = climb.max((a.player.pos.y - prev) / DT);
+        }
+        prev = a.player.pos.y;
+    }
+    println!("flight: top {high:.1} m, climb {climb:.1} m/s (brief: ceiling about 64 m, climb 6.5-8 m/s)");
+    assert!((55.0..68.0).contains(&high), "flight ceiling {high:.1} m");
+    assert!((6.0..8.5).contains(&climb), "climb rate {climb:.1} m/s");
+    assert_eq!(a.screen, Screen::Play);
+}
+
+#[test]
+#[ignore]
+fn debug_tackle() {
+    let mut a = app(3);
+    for attempt in 0..4 {
+        let (i, pos, yaw) = a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).map(|(i, p)| (i, p.pos, p.yaw)).nth(attempt).unwrap();
+        let back = pos - Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 2.4;
+        place(&mut a, back, yaw_to(back, pos));
+        let p0 = a.people.list[i].pos;
+        println!("attempt {attempt}: walker {i} mode {:?} at {p0:?} yaw {yaw:.2}; player placed {:?} (asked {back:?})", a.people.list[i].mode, a.player.pos);
+        a.player.look_yaw = yaw_to(a.player.pos, a.people.list[i].pos);
+        let mut closest = 99.0f32;
+        for f in 0..40 {
+            frames(&mut a, 1, &["KeyW"], if f == 0 { &["Mouse0"] } else { &[] });
+            let p = &a.people.list[i];
+            let d = Vec3::new(p.pos.x - a.player.pos.x, 0.0, p.pos.z - a.player.pos.z).length();
+            closest = closest.min(d);
+            if f % 4 == 0 {
+                println!("   f{f}: player {:?} v {:?} tackle {:.2} | walker {:?} mode {:?} down {} | d {d:.2} dy {:.2}", a.player.pos, a.player.vel, a.player.tackle_t, p.pos, p.mode, p.down.is_some(), p.pos.y - a.player.pos.y);
+            }
+        }
+        println!("   closest {closest:.2}, knocked {}", a.people.list[i].down.is_some());
+    }
+}
+
+#[test]
+#[ignore]
+fn debug_throw() {
+    let mut a = app(5);
+    let (si, center) = a.world.structures.iter().enumerate().find(|(_, s)| s.condemned && !s.walls.is_empty()).map(|(i, s)| (i, s.center)).unwrap();
+    let wall = &a.world.structures[si].walls[0].wall;
+    let panel = wall.panels.iter().find(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0).unwrap();
+    let (ppos, _) = a.world.physics.pose(panel.body);
+    println!("structure {} ({:?}) center {center:?}, panel at {ppos:?}, half {:?}, strength {:.0}, material {}", a.world.structures[si].name, a.world.structures[si].kind, panel.half, panel.strength, panel.material.name);
+    let out = Vec3::new(ppos.x - center.x, 0.0, ppos.z - center.z).normalize_or_zero();
+    let stand = ppos + out * 3.5;
+    place(&mut a, stand, yaw_to(stand, ppos));
+    let crate_i = a.world.props.iter().enumerate().filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable).map(|(i, _)| i).min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32).unwrap();
+    let in_front = a.player.pos + a.player.forward() * 1.0 + Vec3::Y * 0.6;
+    let body = a.world.props[crate_i].body;
+    a.world.physics.world.bodies[body].set_translation(in_front, true);
+    frames(&mut a, 2, &[], &[]);
+    a.player.look_yaw = yaw_to(a.player.pos, ppos);
+    frames(&mut a, 10, &[], &["KeyE"]);
+    println!("held {:?}; player {:?} look_yaw {:.2} yaw_to_panel {:.2}", a.player.held, a.player.pos, a.player.look_yaw, yaw_to(a.player.pos, ppos));
+    a.player.look_pitch = 0.05;
+    for f in 0..60 {
+        frames(&mut a, 1, &[], if f == 0 { &["Mouse0"] } else { &[] });
+        let (p, _) = a.world.physics.pose(body);
+        let v = a.world.physics.velocity(body);
+        let dmg: f32 = a.world.structures[si].walls.iter().flat_map(|w| w.wall.panels.iter()).map(|p| p.damage).sum();
+        if f % 3 == 0 {
+            println!("f{f}: chair {p:?} v {v:?} |v| {:.1}; total wall damage {dmg:.0} J; held {:?}", v.length(), a.player.held);
+        }
+    }
+}

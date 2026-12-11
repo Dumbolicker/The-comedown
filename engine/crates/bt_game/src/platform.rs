@@ -9,6 +9,7 @@ use bt_engine::audio::{Command, Synth};
 use bt_engine::render::Renderer;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use winit::application::ApplicationHandler;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -16,7 +17,9 @@ use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::game::{App, RenderSync, Screen};
-use crate::input::{RawInput, Touch, TouchPhase, pad};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::input::pad;
+use crate::input::{RawInput, Touch, TouchPhase};
 
 /// Sound: a cpal output stream whose callback owns the synthesizer and takes commands through a channel.
 struct Audio {
@@ -271,13 +274,17 @@ impl Shell {
             self.app.take_audio();
         }
         if let Some(r) = &mut self.renderer {
+            // a resize can arrive before the renderer exists (the browser starts it asynchronously)
+            if (r.width, r.height) != self.size {
+                r.resize(self.size.0, self.size.1);
+            }
             self.app.sync_renderer(r, &mut self.sync);
             r.present(&self.app.frame());
         }
         let enabled = self.app.settings.auto_resolution && self.app.quality_override.is_none();
         self.app.governor.update(dt * 1000.0, dt, enabled);
         #[cfg(target_arch = "wasm32")]
-        publish_state(&self.app);
+        publish_state(&self.app, self.size, self.dpr, self.renderer.as_ref().map(|r| (r.width, r.height)));
     }
 }
 
@@ -287,7 +294,11 @@ impl ApplicationHandler for Shell {
             return;
         }
         #[allow(unused_mut)]
-        let mut attrs = Window::default_attributes().with_title("Borrowed Time").with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let mut attrs = Window::default_attributes().with_title("Borrowed Time");
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            attrs = attrs.with_inner_size(LogicalSize::new(1280.0, 720.0));
+        }
         #[cfg(target_arch = "wasm32")]
         {
             use wasm_bindgen::JsCast;
@@ -530,7 +541,7 @@ mod web {
         STATE.with(|s| s.borrow().clone())
     }
 
-    pub(super) fn publish(app: &App) {
+    pub(super) fn publish(app: &App, size: (u32, u32), dpr: f32, surface: Option<(u32, u32)>) {
         let now = bt_engine::clock::now();
         let due = NEXT.with(|n| {
             let mut n = n.borrow_mut();
@@ -546,7 +557,12 @@ mod web {
         }
         let p = app.player.pos;
         let s = format!(
-            r#"{{"screen":"{:?}","clock":{:.2},"chaos":{},"stars":{},"fps":{:.1},"player":[{:.2},{:.2},{:.2}],"people":{},"stashes":{},"render_scale":{:.2},"device":"{:?}"}}"#,
+            r#"{{"size":[{},{}],"dpr":{:.2},"surface":"{:?}","sel":{},"screen":"{:?}","clock":{:.2},"chaos":{},"stars":{},"fps":{:.1},"player":[{:.2},{:.2},{:.2}],"people":{},"stashes":{},"render_scale":{:.2},"device":"{:?}"}}"#,
+            size.0,
+            size.1,
+            dpr,
+            surface,
+            app.menu.sel,
             app.screen,
             app.run.clock,
             app.run.points,
@@ -565,8 +581,8 @@ mod web {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn publish_state(app: &App) {
-    web::publish(app);
+fn publish_state(app: &App, size: (u32, u32), dpr: f32, surface: Option<(u32, u32)>) {
+    web::publish(app, size, dpr, surface);
 }
 
 #[cfg(target_arch = "wasm32")]

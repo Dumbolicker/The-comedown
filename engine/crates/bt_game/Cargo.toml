@@ -28,6 +28,7 @@ pollster.workspace = true
 image.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgl"] }
 cpal = { workspace = true, features = ["wasm-bindgen"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true

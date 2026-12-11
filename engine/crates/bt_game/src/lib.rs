@@ -17,3 +17,5 @@ pub mod sound;
 pub mod platform;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot;
+#[cfg(test)]
+mod scenarios;
