@@ -157,6 +157,10 @@ pub struct App {
     pub web: bool,
     pub touch_device: bool,
     pub prof: Prof,
+    /// A falling roof or hard rubble floors the player (on by default; the review bot can switch it off to compare).
+    pub rubble_floors: bool,
+    /// Times that happened (a review counter).
+    pub floored_by_rubble: u32,
     settings_dirty: f32,
     pub view_proj: Mat4,
     pub screen_px: (f32, f32),
@@ -240,6 +244,8 @@ impl App {
             web,
             touch_device,
             prof: Prof::default(),
+            rubble_floors: true,
+            floored_by_rubble: 0,
             settings_dirty: 0.0,
             view_proj: Mat4::IDENTITY,
             screen_px: (1280.0, 720.0),
@@ -501,7 +507,7 @@ impl App {
         }
         // and so does a roof coming down on them, or rubble coming down hard: the same hits floor people. (Props
         // don't count: one the player threw or tackled bouncing back would floor him for his own move.)
-        if self.player.flop.is_none() && !mods.jugg && !mods.object {
+        if self.rubble_floors && self.player.flop.is_none() && !mods.jugg && !mods.object {
             let w = &self.world;
             let hit = w
                 .body_hits
@@ -519,6 +525,7 @@ impl App {
                 .max_by(|a, b| a.length().total_cmp(&b.length()));
             if let Some(v) = hit {
                 self.player.start_flop(&mut self.world, v, false);
+                self.floored_by_rubble += 1;
             }
         }
         self.events(&mods);
@@ -1040,7 +1047,29 @@ impl App {
         self.people.draw(&self.world, &mut self.items, &mut self.lights, eye, self.time);
         if playing {
             let fp = self.player.first_person && self.player.flop.is_none() && !mods.object;
+            let first = self.items.len();
             self.player.draw(&self.world, &mut self.items, &mods, fp);
+            // a camera squeezed in close (a small room, a wall behind) fades the player out instead of filling the
+            // screen with the back of his head: see-through from 1.3 m in, a ghost at half a metre. Distance is to
+            // his body's spine (feet to crown, or the ragdoll's middle while he's down).
+            if !fp {
+                let (a, b) = match &self.player.flop {
+                    Some(r) => {
+                        let c = r.center(&self.world.physics);
+                        (c, c)
+                    }
+                    None => (self.player.pos + Vec3::Y * 0.3, self.player.pos + Vec3::Y * 1.75),
+                };
+                let ab = b - a;
+                let t = if ab.length_squared() > 1e-6 { ((eye - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let d = eye.distance(a + ab * t);
+                if d < 1.3 {
+                    let fade = ((d - 0.5) / 0.8).clamp(0.15, 1.0);
+                    for it in &mut self.items[first..] {
+                        it.color[3] *= fade;
+                    }
+                }
+            }
         } else if self.screen == Screen::Outfit {
             self.player.draw(&self.world, &mut self.items, &player::Mods::default(), false);
         }

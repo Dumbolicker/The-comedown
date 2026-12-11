@@ -488,10 +488,30 @@ impl Run {
                 p.tally = Some((label.to_string(), pts, 1));
             }
         }
+        let mut secs = 0u64;
         while self.points >= self.next_rush {
             self.next_rush += RUSH_EVERY;
             self.add_time(5.0);
-            self.popup("ADRENALINE RUSH +5 s".into(), None, 0x7dffb0, true);
+            secs += 5;
+        }
+        if secs > 0 {
+            // one line per rush: a huge hit that crosses two thresholds, or a second rush while the first is still
+            // up, adds to the line on screen ("ADRENALINE RUSH +10 s") instead of stacking a copy under it
+            const RUSH: &str = "ADRENALINE RUSH";
+            let live = self.popups.iter_mut().rev().find(|p| p.big && p.t > 0.3 && p.tally.as_ref().is_some_and(|(l, _, _)| l == RUSH));
+            if let Some(p) = live {
+                if let Some((_, sum, n)) = &mut p.tally {
+                    *sum += secs;
+                    *n += 1;
+                    p.text = format!("{RUSH} +{sum} s");
+                }
+                p.t = 2.2;
+            } else {
+                self.popup(format!("{RUSH} +{secs} s"), None, 0x7dffb0, true);
+                if let Some(p) = self.popups.last_mut() {
+                    p.tally = Some((RUSH.to_string(), secs, 1));
+                }
+            }
             self.flash = self.flash.max(0.25);
         }
     }
@@ -852,6 +872,26 @@ mod tests {
         }
         assert!(!r.has(Fx::Ffwd));
         assert!(r.comedown == 0.0 || r.comedown < COMEDOWN);
+    }
+
+    /// One huge hit that crosses two 3,000-point thresholds, and another rush while that line is still up, show as
+    /// one line with the total, but every threshold still pays its 5 s.
+    #[test]
+    fn rushes_share_one_line() {
+        let mut r = Run::new(3, 0);
+        let c = r.clock;
+        r.chaos(6500, "BIG", None);
+        let rush = |r: &Run| r.popups.iter().filter(|p| p.text.starts_with("ADRENALINE RUSH")).map(|p| p.text.clone()).collect::<Vec<_>>();
+        assert_eq!(rush(&r), ["ADRENALINE RUSH +10 s"]);
+        assert!((r.clock - (c + 10.0)).abs() < 1e-3, "{} vs {}", r.clock, c + 10.0);
+        r.chaos(3000, "BIG", None);
+        assert_eq!(rush(&r), ["ADRENALINE RUSH +15 s"]);
+        // once that line has gone, the next rush gets a fresh one
+        for _ in 0..(3 * 60) {
+            r.tick(1.0 / 60.0, false, false, &[], Vec3::ZERO);
+        }
+        r.chaos(3000, "BIG", None);
+        assert_eq!(rush(&r).last().map(String::as_str), Some("ADRENALINE RUSH +5 s"));
     }
 
     /// A house coming down scores a dozen pieces at once: they fold into one line with a count and the sum, not a

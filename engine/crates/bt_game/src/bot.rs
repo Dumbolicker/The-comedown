@@ -656,6 +656,7 @@ pub fn main(args: &[String]) {
     app.new_run();
 
     let routes = !args.iter().any(|a| a == "--no-routes");
+    app.rubble_floors = !args.iter().any(|a| a == "--no-rubble");
     let mut brain = Brain::new(seed);
     brain.routes = routes;
     let mut anomalies: Vec<String> = Vec::new();
@@ -1043,7 +1044,8 @@ pub fn main(args: &[String]) {
     let tl = brain.tally;
     let _ = writeln!(
         report,
-        "highest point reached: {max_alt:.1} m; grabs: {grabs}, thrown {thrown} ({aimed} aimed at walls), lost in a fall {lost}, went off in the hands {went_off}, dropped {dropped}"
+        "highest point reached: {max_alt:.1} m; grabs: {grabs}, thrown {thrown} ({aimed} aimed at walls), lost in a fall {lost}, went off in the hands {went_off}, dropped {dropped}; floored by roofs or rubble {}",
+        app.floored_by_rubble
     );
     let _ = writeln!(
         report,
