@@ -531,10 +531,11 @@ impl App {
         self.events(&mods);
         self.update_calls();
         // stashes
-        if self.player.flop.is_none() && !mods.object {
-            if let Some(s) = self.run.collect(self.player.pos) {
-                self.took(s);
-            }
+        if self.player.flop.is_none()
+            && !mods.object
+            && let Some(s) = self.run.collect(self.player.pos)
+        {
+            self.took(s);
         }
         // heat: are cops looking?
         self.seen_t -= DT;
@@ -844,10 +845,10 @@ impl App {
                         self.report(who, pos);
                     }
                     self.run.knocked(now, cop);
-                    if let Some(pi) = prop {
-                        if self.world.props[pi].kind == PropKind::Gnome {
-                            self.run.feat("Lawn Darts");
-                        }
+                    if let Some(pi) = prop
+                        && self.world.props[pi].kind == PropKind::Gnome
+                    {
+                        self.run.feat("Lawn Darts");
                     }
                     self.sfx.oof(pos, cop);
                 }
@@ -923,7 +924,7 @@ impl App {
                     self.sfx.holler(me);
                 }
                 player::PlEv::Bump { who } => {
-                    if self.people.list[who].say.is_none() && (self.time * 10.0) as u32 % 3 == 0 {
+                    if self.people.list[who].say.is_none() && ((self.time * 10.0) as u32).is_multiple_of(3) {
                         self.people.say(who, "Watch it!", 1.5);
                     }
                 }
@@ -1137,10 +1138,10 @@ impl App {
         // the eased camera can lag round a corner: if the sweep to where it is now hits something, come in
         let to = eye - pivot;
         let tl = to.length();
-        if tl > 0.01 {
-            if let Some(t) = self.world.sphere_cast(pivot, to / tl, tl, CAM_MARGIN, exclude) {
-                eye = pivot + to / tl * t;
-            }
+        if tl > 0.01
+            && let Some(t) = self.world.sphere_cast(pivot, to / tl, tl, CAM_MARGIN, exclude)
+        {
+            eye = pivot + to / tl * t;
         }
         self.cam_eye = eye;
         let target = pivot + aim * 3.0 - shoulder * 0.0;

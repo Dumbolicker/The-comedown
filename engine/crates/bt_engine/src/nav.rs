@@ -80,7 +80,7 @@ impl NavGrid {
     pub fn cell_of(&self, x: f32, z: f32) -> Option<(usize, usize)> {
         let cx = ((x - self.x0) / self.cell).floor();
         let cz = ((z - self.z0) / self.cell).floor();
-        (cx >= 0.0 && cz >= 0.0 && (cx as usize) < self.w && (cz as usize) < self.h).then(|| (cx as usize, cz as usize))
+        (cx >= 0.0 && cz >= 0.0 && (cx as usize) < self.w && (cz as usize) < self.h).then_some((cx as usize, cz as usize))
     }
 
     pub fn center(&self, cx: usize, cz: usize) -> (f32, f32) {
@@ -317,10 +317,11 @@ impl NavGrid {
         }
         cells.reverse();
         let mut pts: Vec<(f32, f32)> = cells.iter().map(|&i| self.center(i as usize % w, i as usize / w)).collect();
-        if let Some(last) = pts.last_mut() {
-            if found && self.free_at(to.0, to.1) {
-                *last = to;
-            }
+        if let Some(last) = pts.last_mut()
+            && found
+            && self.free_at(to.0, to.1)
+        {
+            *last = to;
         }
         if let Some(first) = pts.first_mut() {
             *first = from;

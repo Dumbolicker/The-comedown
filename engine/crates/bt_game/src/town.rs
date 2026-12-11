@@ -400,7 +400,7 @@ impl B {
         let front = B::wall(&f, Vec3::new(-hw, 0.0, -hd), ALONG_PX, w, 3, (1.0, 1.0), t, color, pattern, |cc, r| {
             if cc == door_col && r < 2 {
                 None
-            } else if r == 1 && (cc == 0 + 1 || cc == w - 2) && cc != door_col {
+            } else if r == 1 && (cc == 1 || cc == w - 2) && cc != door_col {
                 Some(destruct::GLASS)
             } else {
                 Some(base)
@@ -962,7 +962,7 @@ impl B {
         }
         self.t.statics.push(DrawItem::cuboid(Vec3::new(cx, 3.1, cz - hd - 0.2), Vec3::new(5.0, 0.5, 0.1), rgb(0x4ac2e8)).glow(0.5));
         let interior = self.t.interiors.len();
-        self.t.interiors.push(Interior { name: "the tower lobby".into(), x0: cx - hw + t, z0: cz - hd + t, x1: cx + hw - t, z1: cz + hd - t, top: top });
+        self.t.interiors.push(Interior { name: "the tower lobby".into(), x0: cx - hw + t, z0: cz - hd + t, x1: cx + hw - t, z1: cz + hd - t, top });
         self.deco(Vec3::new(cx, 0.02, cz), Vec3::new(2.0 * hw - 0.4, 0.04, 2.0 * hd - 0.4), rgb(0xd8d4cc), Pattern::Tile);
         // glass double doors
         for (hx, yaw, swing) in [(cx - door_w * 0.5, 0.0f32, -1.0f32), (cx + door_w * 0.5, PI, 1.0)] {
@@ -1121,11 +1121,10 @@ pub fn build(seed: u64) -> Town {
     // which blocks are where, and where the houses go (to pick the condemned ones first)
     let mut house_slots: Vec<(usize, usize, Vec3)> = Vec::new();
     let mut trailer_center = Vec3::ZERO;
-    for bz in 0..NB {
-        for bx in 0..NB {
+    for (bz, row) in LAYOUT.iter().enumerate() {
+        for (bx, &kind) in row.iter().enumerate() {
             let x0 = -HALF + ROAD + bx as f32 * (BLOCK + ROAD);
             let z0 = -HALF + ROAD + bz as f32 * (BLOCK + ROAD);
-            let kind = LAYOUT[bz][bx];
             b.t.blocks.push(([x0, z0, x0 + BLOCK, z0 + BLOCK], kind));
             let l = [x0 + WALK, z0 + WALK, x0 + BLOCK - WALK, z0 + BLOCK - WALK];
             if kind == Kind::Res {

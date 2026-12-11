@@ -1,0 +1,3 @@
+# The drawing and layout helpers take a position, a size and a colour or two as plain numbers (x, y, w, h, ...);
+# eight flat arguments read better there than a struct built for one call.
+too-many-arguments-threshold = 8

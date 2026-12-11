@@ -444,12 +444,12 @@ fn settings(m: &mut M, app: &mut App, w: f32, h: f32) {
                 let in_view = k >= start && k < start + visible;
                 let ry = y + (k as f32 - start as f32) * row_h;
                 let sw = (cw - 160.0) * 0.5;
-                for slot in 0..2 {
+                for (slot, key) in keys.iter().enumerate() {
                     let sx = x + 160.0 + slot as f32 * (sw + 4.0);
                     if in_view {
                         let (s, act) = m.item(sx, ry, sw, row_h - 4.0);
                         m.ui.rect(sx, ry, sw, row_h - 4.0, if s { YELLOW } else { Rgba(255, 255, 255, 22) });
-                        let name = if keys[slot].is_empty() { "—".to_string() } else { key_name(&keys[slot]) };
+                        let name = if key.is_empty() { "—".to_string() } else { key_name(key) };
                         m.ui.text(sx + sw * 0.5, ry + 6.0, 14.0, if s { Rgba(20, 20, 24, 255) } else { Rgba::WHITE }, &name, Align::Center);
                         if act {
                             app.menu.capture = Some((*a, slot));

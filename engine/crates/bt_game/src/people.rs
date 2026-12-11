@@ -190,12 +190,17 @@ fn look(rng: &mut Rng, role: Role) -> Look {
 
 impl People {
     pub fn new(world: &mut World, seed: u64, walkers: usize) -> Self {
-        let mut kcc = KinematicCharacterController::default();
-        kcc.offset = CharacterLength::Absolute(0.02);
-        kcc.autostep =
-            Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.32), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false });
-        kcc.snap_to_ground = Some(CharacterLength::Absolute(0.3));
-        kcc.max_slope_climb_angle = 50f32.to_radians();
+        let kcc = KinematicCharacterController {
+            offset: CharacterLength::Absolute(0.02),
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.32),
+                min_width: CharacterLength::Absolute(0.15),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.3)),
+            max_slope_climb_angle: 50f32.to_radians(),
+            ..Default::default()
+        };
         let mut p = People {
             list: Vec::new(),
             kcc,
@@ -337,10 +342,10 @@ impl People {
         self.events.push(PEv::Knocked { who: i, role, pos, by_player, prop, speed: v.length() });
         // too many bodies on the ground: the oldest gets up
         let down: Vec<(usize, f32)> = self.list.iter().enumerate().filter_map(|(k, q)| q.down.as_ref().map(|d| (k, d.t))).collect();
-        if down.len() > MAX_DOWN {
-            if let Some(&(oldest, _)) = down.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
-                self.get_up(world, oldest);
-            }
+        if down.len() > MAX_DOWN
+            && let Some(&(oldest, _)) = down.iter().max_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            self.get_up(world, oldest);
         }
     }
 

@@ -194,13 +194,18 @@ impl Player {
         let (b, c) = world.physics.world.insert(body, col);
         world.own(c, Owner::Player);
         world.wall_immune.insert(b);
-        let mut kcc = KinematicCharacterController::default();
-        kcc.offset = CharacterLength::Absolute(0.02);
-        kcc.autostep =
-            Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.36), min_width: CharacterLength::Absolute(0.12), include_dynamic_bodies: false });
-        kcc.snap_to_ground = Some(CharacterLength::Absolute(0.25));
-        kcc.max_slope_climb_angle = 52f32.to_radians();
-        kcc.min_slope_slide_angle = 40f32.to_radians();
+        let kcc = KinematicCharacterController {
+            offset: CharacterLength::Absolute(0.02),
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.36),
+                min_width: CharacterLength::Absolute(0.12),
+                include_dynamic_bodies: false,
+            }),
+            snap_to_ground: Some(CharacterLength::Absolute(0.25)),
+            max_slope_climb_angle: 52f32.to_radians(),
+            min_slope_slide_angle: 40f32.to_radians(),
+            ..Default::default()
+        };
         Player {
             pos: at,
             vel: Vec3::ZERO,
@@ -307,12 +312,12 @@ impl Player {
                 self.pos = Vec3::new(center.x, (center.y - 0.95).max(0.0), center.z);
                 // nudge the flop along with the stick
                 let push = (self.right() * c.mv.0 + self.forward() * c.mv.1) * 6.0 * dt;
-                if let Some(r) = &self.flop {
-                    if let Some(p) = r.part("chest") {
-                        let b = &mut world.physics.world.bodies[p.body];
-                        let v = b.linvel() + push;
-                        b.set_linvel(v, true);
-                    }
+                if let Some(r) = &self.flop
+                    && let Some(p) = r.part("chest")
+                {
+                    let b = &mut world.physics.world.bodies[p.body];
+                    let v = b.linvel() + push;
+                    b.set_linvel(v, true);
                 }
             }
             return;

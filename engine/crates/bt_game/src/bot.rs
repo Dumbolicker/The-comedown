@@ -745,7 +745,7 @@ pub fn main(args: &[String]) {
     let mut last_pos = app.player.pos;
     let mut stuck_t = 0.0f32;
     let mut max_alt = 0.0f32;
-    let mut prev_stats = app.run.stats.clone();
+    let mut prev_stats = app.run.stats;
     let (mut thrown, mut aimed, mut dropped, mut lost, mut went_off, mut held_prop) = (0usize, 0usize, 0usize, 0usize, 0usize, None::<usize>);
     // what the bot spent its time on, and how often it got something in its hands
     let mut goal_secs = [0.0f32; 6];
@@ -783,7 +783,7 @@ pub fn main(args: &[String]) {
             brain.tally = tally;
             brain.give_ups = give_ups;
             brain.routes = routes;
-            prev_stats = app.run.stats.clone();
+            prev_stats = app.run.stats;
             last_pos = app.player.pos;
         }
         brain.act(&app, &mut raw);
@@ -947,7 +947,7 @@ pub fn main(args: &[String]) {
         ev("high", app.player.pos.y > 14.0, 0.0, "21_flying_high", &mut pending_shots);
         ev("comedown", app.run.comedown > 0.0, 0.5, "22_comedown", &mut pending_shots);
         ev("overamped", app.run.overamped(), 0.5, "23_overamped", &mut pending_shots);
-        prev_stats = app.run.stats.clone();
+        prev_stats = app.run.stats;
         if t >= periodic {
             pending_shots.push((t, format!("5{}_t{:03.0}", (periodic / 30.0) as u32, periodic)));
             periodic += 30.0;

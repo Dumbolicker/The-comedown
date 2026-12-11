@@ -237,7 +237,7 @@ pub const DAILY_POOL: [Challenge; 12] = [
 
 /// The day's three challenges (the same for everyone on that day).
 pub fn dailies(day: i64) -> [usize; 3] {
-    let mut rng = Rng::new(day as u64 ^ 0xda11_1e5);
+    let mut rng = Rng::new(day as u64 ^ 0x0da1_11e5);
     let mut picks = [0usize; 3];
     let mut k = 0;
     while k < 3 {
@@ -688,10 +688,10 @@ impl Run {
         self.tolerance_t -= dt;
         if self.tolerance_t <= 0.0 {
             self.tolerance_t = TOLERANCE_FADE;
-            if let Some(i) = (0..9).max_by_key(|&i| self.tolerance[i]) {
-                if self.tolerance[i] > 0 {
-                    self.tolerance[i] -= 1;
-                }
+            if let Some(i) = (0..9).max_by_key(|&i| self.tolerance[i])
+                && self.tolerance[i] > 0
+            {
+                self.tolerance[i] -= 1;
             }
         }
         // heat cools when no cop has seen you for 6 s (not while the drone holds it)

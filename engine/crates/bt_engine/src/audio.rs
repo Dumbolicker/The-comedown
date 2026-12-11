@@ -303,7 +303,7 @@ impl Synth {
                 tones.push(Tone::new(Wave::Triangle, 220.0, 160.0, 0.08, 0.25).env(0.001, 0.03));
             }
             let hat_every = if i > 0.75 { 1 } else { 2 };
-            if i > 0.12 && in_bar % hat_every == 0 {
+            if i > 0.12 && in_bar.is_multiple_of(hat_every) {
                 let accent = if in_bar % 4 == 2 { 1.0 } else { 0.6 };
                 tones.push(Tone::new(Wave::Noise, 0.0, 0.0, 0.05, 0.08 * accent).env(0.001, 0.012).hp(7000.0));
             }

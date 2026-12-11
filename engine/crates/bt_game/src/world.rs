@@ -682,41 +682,44 @@ impl World {
                     }
                     Owner::Door(di) => {
                         let d = &mut self.doors[di];
-                        if d.spec.condemned && !d.broken && imp.impulse > 180.0 {
-                            if let Some(ob) = other_body {
-                                if self.physics.world.bodies[ob].is_dynamic() && !self.wall_immune.contains(&ob) {
-                                    d.broken = true;
-                                    let b = &mut self.physics.world.bodies[d.body];
-                                    b.set_body_type(RigidBodyType::Dynamic, true);
-                                    let pos = b.translation();
-                                    self.events.push(Ev::DoorBreak { pos });
-                                }
-                            }
+                        if d.spec.condemned
+                            && !d.broken
+                            && imp.impulse > 180.0
+                            && let Some(ob) = other_body
+                            && self.physics.world.bodies[ob].is_dynamic()
+                            && !self.wall_immune.contains(&ob)
+                        {
+                            d.broken = true;
+                            let b = &mut self.physics.world.bodies[d.body];
+                            b.set_body_type(RigidBodyType::Dynamic, true);
+                            let pos = b.translation();
+                            self.events.push(Ev::DoorBreak { pos });
                         }
                     }
                     Owner::Load(si) => {
                         let mut crash = None;
-                        if let Some(l) = &mut self.structures[si].load {
-                            if l.falling && !l.landed && imp.impulse > l.spec.mass * 2.0 {
-                                l.landed = true;
-                                let pos = self.physics.pose(l.body).0;
-                                let energy = l.spec.mass * 9.81 * (l.fell_from - pos.y).max(0.5);
-                                crash = Some((pos, energy, l.spec.size.x.max(l.spec.size.z) * 0.5));
-                            }
+                        if let Some(l) = &mut self.structures[si].load
+                            && l.falling
+                            && !l.landed
+                            && imp.impulse > l.spec.mass * 2.0
+                        {
+                            l.landed = true;
+                            let pos = self.physics.pose(l.body).0;
+                            let energy = l.spec.mass * 9.81 * (l.fell_from - pos.y).max(0.5);
+                            crash = Some((pos, energy, l.spec.size.x.max(l.spec.size.z) * 0.5));
                         }
                         if let Some((pos, energy, spread)) = crash {
                             self.events.push(Ev::Crash { pos, energy });
                             self.dust(pos, 26, spread);
                         }
                         // whatever the falling load lands on gets hit
-                        if let Some(o @ (Owner::Person(_) | Owner::Player)) = other_owner {
-                            if let Some(l) = &self.structures[si].load {
-                                if l.falling {
-                                    let pos = self.physics.pose(l.body).0;
-                                    let vel = self.physics.velocity(l.body);
-                                    self.body_hits.push(BodyHit { who: o, prop: None, vel, impulse: imp.impulse, pos, by_body: Some(l.body) });
-                                }
-                            }
+                        if let Some(o @ (Owner::Person(_) | Owner::Player)) = other_owner
+                            && let Some(l) = &self.structures[si].load
+                            && l.falling
+                        {
+                            let pos = self.physics.pose(l.body).0;
+                            let vel = self.physics.velocity(l.body);
+                            self.body_hits.push(BodyHit { who: o, prop: None, vel, impulse: imp.impulse, pos, by_body: Some(l.body) });
                         }
                     }
                     Owner::Person(_) | Owner::Player => {
@@ -806,11 +809,11 @@ impl World {
             } else {
                 color
             };
-            if let Some(&col) = self.physics.world.bodies[ch.body].colliders().first() {
-                if let Some(cc) = self.physics.world.colliders.get_mut(col) {
-                    let m = ch.half.x * ch.half.y * ch.half.z * 8.0 * ch.material.density;
-                    cc.set_contact_force_event_threshold(m * 40.0);
-                }
+            if let Some(&col) = self.physics.world.bodies[ch.body].colliders().first()
+                && let Some(cc) = self.physics.world.colliders.get_mut(col)
+            {
+                let m = ch.half.x * ch.half.y * ch.half.z * 8.0 * ch.material.density;
+                cc.set_contact_force_event_threshold(m * 40.0);
             }
             self.debris.push_back(Debris { body: ch.body, half: ch.half, color: c, pattern: if glass { Pattern::Plain } else { pattern }, born: self.time });
         }
@@ -1227,11 +1230,12 @@ impl World {
             }
         }
         // old, still rubble fades out
-        if let Some(d) = self.debris.front() {
-            if self.time - d.born > 45.0 && self.physics.world.bodies[d.body].is_sleeping() {
-                let d = self.debris.pop_front().unwrap();
-                self.physics.remove_body(d.body);
-            }
+        if let Some(d) = self.debris.front()
+            && self.time - d.born > 45.0
+            && self.physics.world.bodies[d.body].is_sleeping()
+        {
+            let d = self.debris.pop_front().unwrap();
+            self.physics.remove_body(d.body);
         }
     }
 

@@ -279,11 +279,14 @@ pub struct MenuNav {
     pub drag_y: f32,
 }
 
+/// The finger on the move stick: its id, where it came down, and where it is now.
+type StickTouch = (u64, (f32, f32), (f32, f32));
+
 /// The on-screen controls for touch screens.
 #[derive(Clone, Debug, Default)]
 pub struct TouchPad {
     pub enabled: bool,
-    stick: Option<(u64, (f32, f32), (f32, f32))>,
+    stick: Option<StickTouch>,
     look: Option<(u64, (f32, f32))>,
     buttons: Vec<(u64, TouchButton)>,
     pressed: Vec<TouchButton>,
@@ -381,17 +384,17 @@ impl TouchPad {
                         self.menu_drag += t.pos.1 - last.1;
                         self.menu_touch = Some((id, t.pos));
                     }
-                    if let Some((id, o, _)) = self.stick {
-                        if id == t.id {
-                            self.stick = Some((id, o, t.pos));
-                        }
+                    if let Some((id, o, _)) = self.stick
+                        && id == t.id
+                    {
+                        self.stick = Some((id, o, t.pos));
                     }
-                    if let Some((id, last)) = self.look {
-                        if id == t.id {
-                            self.look_delta.0 += t.pos.0 - last.0;
-                            self.look_delta.1 += t.pos.1 - last.1;
-                            self.look = Some((id, t.pos));
-                        }
+                    if let Some((id, last)) = self.look
+                        && id == t.id
+                    {
+                        self.look_delta.0 += t.pos.0 - last.0;
+                        self.look_delta.1 += t.pos.1 - last.1;
+                        self.look = Some((id, t.pos));
                     }
                 }
                 TouchPhase::End => {
