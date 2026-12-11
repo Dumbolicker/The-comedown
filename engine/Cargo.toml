@@ -30,3 +30,9 @@ console_error_panic_hook = "=0.1.7"
 
 [profile.dev.package."*"]
 opt-level = 2   # physics and the renderer are too slow unoptimized, even in tests
+
+# the browser build (web/build.sh): whole-program optimisation for a smaller download; same speed settings as release
+[profile.web]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
