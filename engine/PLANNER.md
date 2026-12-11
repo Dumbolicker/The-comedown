@@ -17,14 +17,16 @@ The engine slice could render, simulate and break things. The game around it was
 - [x] Wall rule: a sprint into a condemned wall breaks 0 of 88 panels; a thrown 30 kg armchair breaks one and 12 more
       lose support (`thrown_props_break_condemned_walls_and_the_body_does_not`)
 - [x] Doors open for whoever walks up (1.45 rad) and close behind them (0.00 rad 3 s later)
-- [~] Propane explosions and fire spread work, but one tank flattens a whole house (88 → 0 panels): too strong
+- [x] Propane explosions and fire spread work, but one tank flattens a whole house (88 → 0 panels): too strong.
+      *Done in round 2: one tank now blows out the nearest walls of a small house, not all of it.*
 - [x] Debris capped at 260 pieces; old sleeping rubble cleared after 45 s
 
 ### Player
 - [x] Human numbers: sprint 7.40 m/s (target 7.4), jump 0.96 m, double jump 1.67 m
 - [x] Hold to fly: climb 7.2 m/s (brief 6.5–8), settles at 64.3 m (brief about 64)
 - [x] Tackle (10 m/s for 0.42 s = 4.2 m) knocks a walker down 4 of 4 times from 2.4 m; grab, throw, flop
-- [~] Third-person camera: one pause screenshot looked into a wall; not yet measured
+- [x] Third-person camera: one pause screenshot looked into a wall; not yet measured. *Measured from round 2 on:
+      0 frames inside a wall on every seed of the final review.*
 
 ### People and cops
 - [x] 30 walkers and 24 residents; knockdowns become ragdolls and get back up (6.05 s)
@@ -249,7 +251,7 @@ knockdowns per minute of chasing were 13.5 with it and 13.0 without. One seed's 
 with small changes, which is why each fix here has its own test rather than leaning on run totals.
 
 ### Left open
-- 39 Clippy style warnings (no errors, no correctness lints).
+- ~~39 Clippy style warnings~~ Cleared when shipping: 0 on desktop and web, tests included (`-D warnings`).
 - Measured on a software GPU (llvmpipe) and in desktop Chromium only; not yet on real phones or GPUs.
 - A carried prop can still jam in a doorway among furniture; the player can drop it and walk on.
 - The roadmap's larger items are still to do: more detailed people and car models, a map five times the size, new
