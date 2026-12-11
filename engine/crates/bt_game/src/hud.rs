@@ -50,7 +50,58 @@ pub fn star(ui: &mut Ui, x: f32, y: f32, r: f32, filled: bool, c: Rgba) {
     }
 }
 
-pub fn draw(ui: &mut Ui, app: &App) {
+/// Screen space already used (x, y, w, h), so arrows, bubbles and popups can find a free spot instead of piling up.
+#[derive(Default)]
+pub struct Taken(pub Vec<[f32; 4]>);
+
+impl Taken {
+    pub fn hits(&self, r: [f32; 4]) -> bool {
+        self.0.iter().any(|o| r[0] < o[0] + o[2] && r[0] + r[2] > o[0] && r[1] < o[1] + o[3] && r[1] + r[3] > o[1])
+    }
+
+    pub fn add(&mut self, r: [f32; 4]) {
+        self.0.push(r);
+    }
+
+    /// A free spot for a `bw` x `bh` box with its top-left at (x, y), moving by (dx, dy) each try; the first spot if
+    /// none of `tries` is free.
+    pub fn find(&self, x: f32, y: f32, bw: f32, bh: f32, dx: f32, dy: f32, tries: usize) -> (f32, f32) {
+        for k in 0..tries {
+            let (tx, ty) = (x + dx * k as f32, y + dy * k as f32);
+            if !self.hits([tx, ty, bw, bh]) {
+                return (tx, ty);
+            }
+        }
+        (x, y)
+    }
+
+    /// The nearest free spot for a `bw` x `bh` box with its top-left at (x, y), on screen (`sw` x `sh`): along `dy`
+    /// first (one box height a step), then the other way, then in the columns either side. The first spot if it's all
+    /// full.
+    pub fn near(&self, x: f32, y: f32, bw: f32, bh: f32, dy: f32, sw: f32, sh: f32) -> (f32, f32) {
+        let step = (bh + 2.0) * dy.signum();
+        let fits = |tx: f32, ty: f32| tx >= 0.0 && ty >= 0.0 && tx + bw <= sw && ty + bh <= sh && !self.hits([tx, ty, bw, bh]);
+        for col in [0.0f32, -1.0, 1.0, -2.0, 2.0] {
+            let tx = x + col * (bw * 0.5 + 12.0);
+            for k in 0..10 {
+                let ty = y + step * k as f32;
+                if fits(tx, ty) {
+                    return (tx, ty);
+                }
+            }
+            for k in 1..6 {
+                let ty = y - step * k as f32;
+                if fits(tx, ty) {
+                    return (tx, ty);
+                }
+            }
+        }
+        (x, y)
+    }
+}
+
+/// Draws the HUD; returns the screen space it used, in order (panels, labels, arrows, bubbles, popups).
+pub fn draw(ui: &mut Ui, app: &App) -> Taken {
     let (w, h) = (ui.w(), ui.h());
     let r = &app.run;
     let t = app.time;
@@ -66,8 +117,10 @@ pub fn draw(ui: &mut Ui, app: &App) {
     } else {
         Rgba::WHITE
     };
+    let mut taken = Taken::default();
     let size = if compact { 40.0 } else { 56.0 };
     ui.rect(w * 0.5 - 92.0, 8.0, 184.0, size + 26.0, INK);
+    taken.add([w * 0.5 - 92.0, 8.0, 184.0, size + 26.0]);
     ui.text_shadow(w * 0.5 + jx, 10.0, size, clock_c, &format!("{:.1}", r.clock), Align::Center);
     let status = if r.laced > 0.0 {
         "FOLDED"
@@ -96,12 +149,14 @@ pub fn draw(ui: &mut Ui, app: &App) {
         let name = if r.has(Fx::Kalei) && sub.fx != Fx::Kalei { SUBS[r.kalei_names[a.sub]].label } else { sub.label };
         ui.text_shadow(x + 8.0, ey + 3.0, 14.0, Rgba::WHITE, name, Align::Left);
         ui.text(x + bw - 8.0, ey + 4.0, 13.0, hex(0xdddddd), &format!("{:.0}s", a.left), Align::Right);
+        taken.add([x, ey, bw, 22.0]);
         ey += 26.0;
     }
 
     // heat
     let stars = r.stars();
     ui.rect(10.0, 10.0, 5.0 * 30.0 + 16.0, 52.0, INK);
+    taken.add([10.0, 10.0, 5.0 * 30.0 + 16.0, 52.0]);
     ui.text(18.0, 13.0, 11.0, hex(0xc8ccd4), "HEAT", Align::Left);
     for k in 0..5 {
         let lit = (k as u32) < stars;
@@ -113,12 +168,17 @@ pub fn draw(ui: &mut Ui, app: &App) {
         ui.rect(18.0, 57.0, 150.0 * frac, 3.0, hex(0xff8080));
     }
     if app.people.drone.active && app.people.drone.crashed.is_none() {
-        ui.text_shadow(18.0, 68.0, 13.0, hex(0x9ad0ff), "DRONE OVERHEAD · heat holds while you fly", Align::Left);
+        let note = "DRONE OVERHEAD · heat holds while you fly";
+        ui.text_shadow(18.0, 68.0, 13.0, hex(0x9ad0ff), note, Align::Left);
+        taken.add([14.0, 66.0, ui.text_width(13.0, note) + 8.0, 18.0]);
     }
 
     // chaos, combo, dollas
     let rx = w - 14.0;
     ui.rect(w - 230.0, 10.0, 220.0, 84.0, INK);
+    taken.add([w - 230.0, 10.0, 220.0, 84.0]);
+    // feats and notes go down the right under the chaos panel (drawn later, kept clear now)
+    taken.add([w - 312.0, 104.0, 300.0, 58.0 * r.toasts.len() as f32]);
     ui.text(rx - 4.0, 13.0, 11.0, hex(0xc8ccd4), "CHAOS", Align::Right);
     ui.text_shadow(rx - 4.0, 26.0, 30.0, YELLOW, &commas(r.points), Align::Right);
     if r.chain > 1 {
@@ -139,8 +199,11 @@ pub fn draw(ui: &mut Ui, app: &App) {
                 if d < 45.0 {
                     let label = format!("{}{name} · {:.0} m", if s.golden { "GOLDEN " } else { "" }, d);
                     let tw = ui.text_width(13.0, &label);
-                    ui.rect(x - tw * 0.5 - 6.0, y - 22.0, tw + 12.0, 20.0, INK);
-                    ui.text(x, y - 20.0, 13.0, col, &label, Align::Center);
+                    // under a panel: drop below it
+                    let (lx, ly) = taken.find(x - tw * 0.5 - 6.0, y - 22.0, tw + 12.0, 20.0, 0.0, 12.0, 12);
+                    ui.rect(lx, ly, tw + 12.0, 20.0, INK);
+                    ui.text(lx + tw * 0.5 + 6.0, ly + 2.0, 13.0, col, &label, Align::Center);
+                    taken.add([lx, ly, tw + 12.0, 20.0]);
                 }
             }
             proj => {
@@ -157,8 +220,14 @@ pub fn draw(ui: &mut Ui, app: &App) {
                 let len = (sx * sx + sy * sy).sqrt().max(1.0);
                 let (nx, ny) = (sx / len, sy / len);
                 let m = 40.0;
-                let k = ((w * 0.5 - m) / nx.abs().max(1e-3)).min((h * 0.5 - m) / ny.abs().max(1e-3));
+                let mut k = ((w * 0.5 - m) / nx.abs().max(1e-3)).min((h * 0.5 - m) / ny.abs().max(1e-3));
+                // on a panel or another arrow: slide in along the same line until it's clear, so it still points true
+                let b = 24.0;
+                while k > 80.0 && taken.hits([w * 0.5 + nx * k - b, h * 0.5 + ny * k - b, b * 2.0, b * 2.0]) {
+                    k -= 8.0;
+                }
                 let (ax, ay) = (w * 0.5 + nx * k, h * 0.5 + ny * k);
+                taken.add([ax - b, ay - b, b * 2.0, b * 2.0]);
                 let tip = [ax + nx * 14.0, ay + ny * 14.0];
                 let l = [ax - ny * 9.0, ay + nx * 9.0];
                 let rr = [ax + ny * 9.0, ay - nx * 9.0];
@@ -183,29 +252,43 @@ pub fn draw(ui: &mut Ui, app: &App) {
         if let Some((x, y)) = app.project(head) {
             let a = (life * 3.0).clamp(0.0, 1.0);
             let tw = ui.text_width(14.0, line);
-            ui.rect(x - tw * 0.5 - 8.0, y - 26.0, tw + 16.0, 24.0, Rgba(250, 250, 245, (235.0 * a) as u8));
-            ui.tri([x - 6.0, y - 2.0], [x + 6.0, y - 2.0], [x, y + 6.0], Rgba(250, 250, 245, (235.0 * a) as u8));
-            ui.text(x, y - 22.0, 14.0, Rgba(20, 20, 24, (255.0 * a) as u8), line, Align::Center);
+            let paper = Rgba(250, 250, 245, (235.0 * a) as u8);
+            // two people talking at once: the second bubble goes up above the first, with its tail stretched to its head
+            let (bx, by) = taken.near(x - tw * 0.5 - 8.0, y - 32.0, tw + 16.0, 32.0, -1.0, w, h);
+            let cx = bx + tw * 0.5 + 8.0;
+            ui.rect(bx, by, tw + 16.0, 24.0, paper);
+            if (by - (y - 32.0)).abs() > 1.0 || (cx - x).abs() > 1.0 {
+                ui.line([cx, by + 24.0], [x, y + 6.0], 2.0, paper);
+            }
+            ui.tri([cx - 6.0, by + 24.0], [cx + 6.0, by + 24.0], [cx, by + 32.0], paper);
+            ui.text(cx, by + 4.0, 14.0, Rgba(20, 20, 24, (255.0 * a) as u8), line, Align::Center);
+            taken.add([bx, by, tw + 16.0, 32.0]);
         }
     }
 
-    // popups: world-anchored ones float up from where it happened; the rest stack in the middle
-    let mut stack_y = h * 0.3;
-    for pp in &r.popups {
+    // popups: small world-anchored ones float up from where it happened, newest first, so the latest lands on the spot
+    // and older ones give way above it; the rest stack down the middle, oldest on top so lines don't jump. None covers
+    // a panel, a bubble or another popup.
+    let anchored = |pp: &crate::run::Popup| -> Option<(f32, f32)> {
         let age = 1.0 - pp.t / if pp.big { 2.2 } else { 1.4 };
+        if pp.big { None } else { pp.at.and_then(|p| app.project(p + Vec3::Y * (1.5 + age * 1.2))) }
+    };
+    let order: Vec<&crate::run::Popup> =
+        r.popups.iter().rev().filter(|pp| anchored(pp).is_some()).chain(r.popups.iter().filter(|pp| anchored(pp).is_none())).collect();
+    for pp in order {
         let a = (pp.t * 2.5).clamp(0.0, 1.0);
         let mut c = hex(pp.color);
         c.3 = (255.0 * a) as u8;
         let size = if pp.big { 26.0 } else { 17.0 };
-        match pp.at.and_then(|p| app.project(p + Vec3::Y * (1.5 + age * 1.2))) {
-            Some((x, y)) if !pp.big => {
-                ui.text_shadow(x, y, size, c, &pp.text, Align::Center);
-            }
-            _ => {
-                ui.text_shadow(w * 0.5, stack_y, size, c, &pp.text, Align::Center);
-                stack_y += size + 6.0;
-            }
-        }
+        let tw = ui.text_width(size, &pp.text) + 8.0;
+        let lh = size * 1.25;
+        let (x, y, dy) = match anchored(pp) {
+            Some((x, y)) => (x, y, -lh),
+            None => (w * 0.5, h * 0.3, lh),
+        };
+        let (px, py) = taken.near(x - tw * 0.5, y, tw, lh, dy, w, h);
+        ui.text_shadow(px + tw * 0.5, py, size, c, &pp.text, Align::Center);
+        taken.add([px, py, tw, lh]);
     }
 
     // feats and notes
@@ -267,4 +350,5 @@ pub fn draw(ui: &mut Ui, app: &App) {
             ui.circle(c.0, c.1, 22.0, 0.0, Rgba(255, 255, 255, 150));
         }
     }
+    taken
 }

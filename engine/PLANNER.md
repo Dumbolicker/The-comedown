@@ -29,7 +29,7 @@ The engine slice could render, simulate and break things. The game around it was
 ### People and cops
 - [x] 30 walkers and 24 residents; knockdowns become ragdolls and get back up (6.05 s)
 - [ ] Heat never reached 1 star in a 240 s bot run with 11 knockdowns, so cops, the drone, the ambush and busts
-      were never seen in play
+      were never seen in play (fixed in round 2: witnesses phone it in; see round 2's review)
 
 ### Run rules (from the brief)
 - [x] Clock, bust, combo, rush, dollas, tolerance, comedown, golden/laced/mercy rates (`run` tests)
@@ -117,18 +117,43 @@ stash inside (it steers straight, no paths); a first-person frame was all wall.
 ## Round 3: fixes from round 2's review
 
 ### Feel and realism
-- [ ] The tutorial carries over between runs: it resumes at the step you reached and skips what you've done
-- [ ] Explosions look like one: a white-hot flash that cools through orange to smoke in about a second, a light
-      that lights the street, dust and debris; the blast knocks down people near it (behind cover, less)
-- [ ] The third-person camera keeps 0.2 m off walls (a sphere, not a ray): 0 frames inside solids in the bot run
-- [ ] First person: the eye never ends up inside a wall
+- [x] The tutorial carries over between runs: it resumes at the step you reached and skips what you've done.
+      `the_tutorial_resumes_in_the_next_run`: a run ended on step 1 with the tackle done; the next run starts on step 1.
+- [x] Explosions look like one. Built from the fireball correlation for propane (D = 5.8·m^(1/3) m, t = 0.45·m^(1/3) s,
+      Lihou 1982; for a 9 kg cylinder 12.1 m and 0.94 s): a yellow flash, puffs that fly out, slow, rise and cool from
+      yellow through orange to deep red, soot that comes in as it cools and climbs, a ground dust ring, sparks, and a
+      light on the street. `a_tank_fireball_is_the_size_and_length_of_a_real_one`: widest 13.0 m at 0.87 s, burnt out
+      at 1.00 s, soot up 7.5 m in 3 s. Filmstrip from the bot's `--boom` mode: flash at 30 ms, orange ball by 0.3 s,
+      black soot by 1.3 s. (Self-lit colours were clipping to white in the post pass; they are now set at 1/1.6.)
+- [x] The blast knocks people down, less behind cover: a wall between the blast and the chest halves both the reach
+      and the push. The player is thrown too (not while JUGGERNAUT or hiding as an object).
+      `a_blast_knocks_down_the_exposed_and_spares_the_sheltered`: a real tank fuse; the walker in the open 5.1 m away
+      goes down, the one round the corner at 5.1 m stays up, the player 6.1 m away is thrown.
+- [x] The third-person camera keeps 0.2 m off walls and props (a swept ball, not a ray), re-checks the eased position
+      round corners, and only shakes where the shake can't push it into something. Bot, 240 s, 14,399 frames in play,
+      both views, near-plane ball 0.13 m: inside something solid 0 (round 2: 28, with a smaller ball and third person
+      only), a wall between camera and player 0 (round 2: 2).
+- [x] First person: the eye is checked against a 0.15 m ball (the near plane reaches 0.13 m); bob and shake are dropped,
+      then the eye lowered, when it would touch a wall or a low ceiling. Counted in the same 0 above.
 
 ### Interface
-- [ ] Score popups stack instead of overlapping, and keep clear of speech bubbles
-- [ ] Stash arrows stay out of the HUD panels
+- [x] Score popups stack instead of overlapping, and keep clear of speech bubbles: the HUD keeps a list of the space it
+      has used, and every label looks for the nearest free spot (along its float direction, then back, then the
+      columns either side). Two people talking at once stack their bubbles, with the tail stretched to the head.
+      `popups_and_bubbles_never_pile_up`: six small popups, two big ones and three talking people in one spot,
+      20 boxes on screen, 0 overlapping pairs (before: 8 pairs). Bot `--hud` shot to look at.
+- [x] Stash arrows stay out of the HUD panels: an arrow that lands on a panel (or another arrow) slides in along the
+      same line, so it still points the right way. On-screen stash labels drop below a panel they'd sit under.
 
 ### Sound
-- [ ] The mix about 6 dB louder (median RMS near 0.07) with a limiter so the peak stays at or under 1.0
+- [x] Louder with a limiter, to the published targets: +3.3 dB make-up into a look-ahead peak limiter (1.3 ms,
+      150 ms release, ceiling -1 dBFS), with a knee behind it instead of a tanh on everything. Phones get +5 dB more.
+      Targets: -24 ±2 LKFS for home platforms and -18 ±2 for portable ones (ITU-R BS.2434), -1 dBTP peak
+      (Audiokinetic's mastering guide). The bot now meters loudness after BS.1770 (K-weighting, gating; calibrated in
+      `the_loudness_meter_reads_the_standard_tones`: -3.01 / 0.00 / -20.00 LUFS on the standard tones).
+      240 s run: desktop -23.0 LUFS integrated, loudest 3 s -16.9; phone -18.1 LUFS, loudest 3 s -13.6; peak 0.892
+      (-1.0 dBFS) on both, 0 samples over 1.0; the limiter works in 0.2% (desktop) and 0.6% (phone) of frames.
+      Round 2 for comparison: RMS median 0.038; now 0.073 on desktop.
 
 ### Review bot
 - [ ] It follows paths on the nav grid (through doors) instead of steering straight at goals behind walls

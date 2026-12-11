@@ -78,6 +78,13 @@ pub struct Requests {
 
 /// Seconds a tutorial step waits for the player before moving on anyway.
 pub const TUT_PATIENCE: f32 = 15.0;
+/// How far the third-person camera keeps from walls and props, m (a swept ball this size).
+const CAM_MARGIN: f32 = 0.2;
+/// The clear ball any camera needs round it: the near plane is 0.1 m out and reaches 0.13 m to its corners at 16:9.
+const CAM_CLEAR: f32 = 0.15;
+/// Extra gain on touch devices: +5 dB, from the home-platform loudness target (-24 +/-2 LKFS) to the portable one
+/// (-18 +/-2), per ITU-R BS.2434.
+pub const PHONE_TRIM: f32 = 1.778;
 pub const TUTORIAL: [&str; 7] = [
     "Move with WASD (left stick, or the left of the screen)",
     "Jump with Space. Press it again in the air to double jump",
@@ -279,10 +286,11 @@ impl App {
         }
         self.calls.clear();
         self.high_t = 0.0;
-        self.tutorial = if self.profile.tutorial_done { None } else { Some(0) };
+        // the tutorial picks up where the last run left it
+        self.tutorial = if self.profile.tutorial_done { None } else { Some(self.profile.tutorial_step.min(TUTORIAL.len() - 1)) };
         self.tut_progress = 0.0;
         self.tut_t = 0.0;
-        self.tut_done = 0;
+        self.tut_done = self.profile.tutorial_seen;
         self.acc = 0.0;
         self.trauma = 0.0;
         self.new_feats.clear();
@@ -375,7 +383,7 @@ impl App {
         match self.screen {
             Screen::Play => {
                 if !self.hide_hud {
-                    crate::hud::draw(&mut ui, self);
+                    let _ = crate::hud::draw(&mut ui, self);
                 }
             }
             _ => menu::draw(&mut ui, self, &nav),
@@ -451,6 +459,15 @@ impl App {
         self.people.target_airborne = high;
         let cam = self.cam_eye;
         self.people.update(&mut self.world, DT * ws, cam);
+        // a blast in the open throws the player too, unless they're a juggernaut or hiding as an object
+        if self.player.flop.is_none() && !mods.jugg && !mods.object {
+            let chest = self.player.pos + Vec3::Y * 1.2;
+            let push =
+                self.world.blasts.iter().filter_map(|&(at, r, pw)| self.world.blast_push(at, r, pw, chest)).max_by(|a, b| a.length().total_cmp(&b.length()));
+            if let Some(v) = push {
+                self.player.start_flop(&mut self.world, self.player.vel + v, true);
+            }
+        }
         self.events(&mods);
         self.update_calls();
         // stashes
@@ -886,9 +903,17 @@ impl App {
         }
     }
 
+    /// Tutorial steps shown done so far (a bit each); for tests.
+    #[cfg(test)]
+    pub fn tut_done_mask(&self) -> u8 {
+        self.tut_done
+    }
+
     /// The player just did tutorial step `step`'s thing (whenever that was).
     fn tut_did(&mut self, step: usize) {
         self.tut_done |= 1 << step;
+        // remembered with the profile (written when a step moves on and at the end of the run)
+        self.profile.tutorial_seen |= 1 << step;
     }
 
     fn advance_tutorial(&mut self) {
@@ -901,6 +926,9 @@ impl App {
                 self.save_profile();
             } else {
                 self.tutorial = Some(s + 1);
+                self.profile.tutorial_step = s + 1;
+                self.profile.tutorial_seen = self.tut_done;
+                self.save_profile();
                 self.sfx.ui_select();
             }
         }
@@ -980,14 +1008,31 @@ impl App {
         if fp {
             let speed = Vec3::new(p.vel.x, 0.0, p.vel.z).length();
             let bob = if p.grounded { (p.phase * 2.0).sin().abs() * 0.035 * (speed / 4.0).min(1.0) } else { 0.0 };
-            let eye = p.pos + Vec3::Y * (player::EYE + bob) + jitter + sway;
+            let steady = p.pos + Vec3::Y * player::EYE;
+            let mut eye = steady + Vec3::Y * bob + jitter + sway;
+            // the near plane (0.1 m out, 0.13 m to the corners) must never reach into a wall or a low ceiling
+            if self.world.solid_at(eye, CAM_CLEAR) {
+                eye = steady;
+                let mut drop = 0.0;
+                while self.world.solid_at(eye, CAM_CLEAR) && drop < 0.6 {
+                    drop += 0.1;
+                    eye = steady - Vec3::Y * drop;
+                }
+            }
             self.cam_eye = eye;
             return (eye, eye + aim * 5.0);
         }
-        let pivot = match &p.flop {
+        let mut pivot = match &p.flop {
             Some(_) => p.center(&self.world) + Vec3::Y * 0.5,
             None => p.pos + Vec3::Y * if mods.object { 1.2 } else { 1.55 },
         };
+        // a ragdoll wedged against a wall can put the pivot in it: lift it clear
+        for _ in 0..6 {
+            if !self.world.solid_at(pivot, CAM_CLEAR) {
+                break;
+            }
+            pivot += Vec3::Y * 0.25;
+        }
         let inside = self.world.interior_at(p.pos + Vec3::Y * 1.0).is_some();
         let dist = if inside { p.zoom.min(3.2) } else { p.zoom };
         let shoulder = p.right() * -0.35;
@@ -996,11 +1041,9 @@ impl App {
         let len = dir.length().max(0.01);
         let n = dir / len;
         let exclude = p.held.map(|pi| self.world.props[pi].body);
-        let hit = self.world.ray(pivot, n, len + 0.3, exclude).map(|(t, _)| t);
-        let reach = match hit {
-            Some(t) => (t - 0.3).max(0.35),
-            None => len,
-        };
+        // a ball the size of the camera's margin, swept out from the head: where it first touches is as far as it goes
+        let hit = self.world.sphere_cast(pivot, n, len, CAM_MARGIN, exclude);
+        let reach = hit.unwrap_or(len);
         let eye_now = pivot + n * reach;
         // ease out, but snap in when something gets between camera and player
         let k = 1.0 - (-14.0 * dt).exp();
@@ -1009,9 +1052,20 @@ impl App {
         if eye.distance(eye_now) > 6.0 {
             eye = eye_now;
         }
+        // the eased camera can lag round a corner: if the sweep to where it is now hits something, come in
+        let to = eye - pivot;
+        let tl = to.length();
+        if tl > 0.01 {
+            if let Some(t) = self.world.sphere_cast(pivot, to / tl, tl, CAM_MARGIN, exclude) {
+                eye = pivot + to / tl * t;
+            }
+        }
         self.cam_eye = eye;
         let target = pivot + aim * 3.0 - shoulder * 0.0;
-        (eye + jitter + sway, target + jitter * 0.5)
+        // shake only where it can't push the lens into something
+        let shaken = eye + jitter + sway;
+        let eye = if self.world.solid_at(shaken, CAM_CLEAR) { eye } else { shaken };
+        (eye, target + jitter * 0.5)
     }
 
     /// The outfit screen: a camera in front of the player, swaying a little so the outfit reads in 3D, framing them in
@@ -1209,7 +1263,11 @@ impl App {
     }
 
     fn audio_frame(&mut self) {
-        let v: Volumes = self.settings.volumes.into();
+        let mut v: Volumes = self.settings.volumes.into();
+        // phones and tablets play 5 dB hotter: the portable loudness target is -18 LUFS against -23 at a desk
+        if self.touch_device {
+            v.master *= PHONE_TRIM;
+        }
         if self.last_volumes != Some(v) {
             self.sfx.out.push(Command::Volumes(v));
             self.last_volumes = Some(v);

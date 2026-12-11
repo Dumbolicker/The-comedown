@@ -9,6 +9,7 @@ use bt_engine::nav::NavGrid;
 use bt_engine::physics::{ColliderHandle, DT, Physics, Quat, RigidBodyHandle, Vec3};
 use bt_engine::render::{DrawItem, Pattern, PointLight, Shape};
 use bt_engine::rng::Rng;
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 
 use crate::props::{self, Collider as PropCollider, Def, PropKind};
@@ -30,6 +31,8 @@ pub const CONDEMNED_STRENGTH: f32 = 0.2;
 /// Blast energy on walls at 1 m from a power-1 explosion (a small propane tank), joules; it falls off with the square
 /// of the distance.
 pub const BLAST_J: f32 = 9_000.0;
+/// The share of a fireball puff's life it spends burning (yellow to deep red) before it fades into soot.
+pub const FIREBALL_HOT: f32 = 0.75;
 pub const DEBRIS_CAP: usize = 260;
 /// Particles kept at once.
 pub const PARTICLE_CAP: usize = 700;
@@ -117,6 +120,12 @@ pub enum PKind {
     Dust,
     Smoke,
     Flame,
+    /// The white-hot first instant of an explosion.
+    Flash,
+    /// A puff of an explosion's fireball: flies out, slows, rises, cools from yellow-white through orange to soot.
+    Fireball,
+    /// Black smoke that rises out of a fireball once it cools.
+    Soot,
     Spark,
     Shard,
     Water,
@@ -454,6 +463,27 @@ impl World {
         self.physics.world.cast_ray(&ray, len, true, QueryFilter::only_fixed()).is_none()
     }
 
+    /// Whether a ball of radius `r` at `p` overlaps anything fixed (a wall, a floor, a roof).
+    pub fn solid_at(&self, p: Vec3, r: f32) -> bool {
+        self.physics.world.intersect_shape(Pose::from_parts(p, Quat::IDENTITY), &Ball::new(r), QueryFilter::only_fixed()).next().is_some()
+    }
+
+    /// How hard a blast at `at` (reach `radius`, strength `power`) throws someone whose chest is at `chest`, or `None`
+    /// out of reach. A wall in between halves both the reach and the push: the wave still bends round it, weaker.
+    pub fn blast_push(&self, at: Vec3, radius: f32, power: f32, chest: Vec3) -> Option<Vec3> {
+        let d = chest.distance(at);
+        if d >= radius {
+            return None;
+        }
+        let covered = !self.clear_line(at + Vec3::Y * 0.3, chest);
+        let (reach, k) = if covered { (radius * 0.5, 0.5) } else { (radius, 1.0) };
+        if d >= reach {
+            return None;
+        }
+        let dir = ((chest - at).normalize_or_zero() + Vec3::Y * 0.6).normalize_or_zero();
+        Some(dir * (24.0 * power / (1.0 + d * d * 0.25)).clamp(4.0, 18.0) * k)
+    }
+
     /// The first fixed or dynamic thing along a ray (for the camera and aiming), ignoring people and the player.
     pub fn ray(&self, from: Vec3, dir: Vec3, max: f32, exclude: Option<RigidBodyHandle>) -> Option<(f32, Option<Owner>)> {
         let ray = Ray::new(from, dir);
@@ -462,6 +492,18 @@ impl World {
             filter = filter.exclude_rigid_body(b);
         }
         self.physics.world.cast_ray(&ray, max, true, filter).map(|(c, t)| (t, self.owners.get(&c).copied()))
+    }
+
+    /// Sweeps a ball of radius `r` from `from` along the unit vector `dir`, up to `max`: how far its centre gets before
+    /// it touches a wall or a prop (people and the player don't count). For the camera.
+    pub fn sphere_cast(&self, from: Vec3, dir: Vec3, max: f32, r: f32, exclude: Option<RigidBodyHandle>) -> Option<f32> {
+        let mut filter = QueryFilter::default().groups(groups(G_PLAYER, G_WORLD | G_PROP));
+        if let Some(b) = exclude {
+            filter = filter.exclude_rigid_body(b);
+        }
+        let opts =
+            ShapeCastOptions { max_time_of_impact: max, target_distance: 0.0, stop_at_penetration: false, compute_impact_geometry_on_penetration: false };
+        self.physics.world.cast_shape(&Pose::from_parts(from, Quat::IDENTITY), dir, &Ball::new(r), opts, filter).map(|(_, hit)| hit.time_of_impact)
     }
 
     /// Starts a game tick: clears last tick's events, hits and blasts, before the player or anyone can add this
@@ -1009,14 +1051,35 @@ impl World {
             }
         }
         self.ignite_near(pos, 3.5 * power.sqrt(), 0.8);
-        // fireball, smoke and sparks
-        for _ in 0..14 {
-            let v = Vec3::new(self.rng.range(-4.0, 4.0), self.rng.range(1.0, 6.0), self.rng.range(-4.0, 4.0));
-            self.particle(Particle { pos, vel: v, life: 0.9, max: 0.9, size: 1.3, color: [1.0, 0.6, 0.15, 1.0], kind: PKind::Flame });
+        // The fireball. Measured fireballs grow to about 5.8·m^(1/3) m across and burn out in about 0.45·m^(1/3) s
+        // (m: fuel mass in kg; Lihou 1982), so a 9 kg barbecue cylinder makes one about 12 m across that lasts about
+        // a second. A white-hot flash, then puffs that fly out from the middle, slow, rise and cool to soot.
+        let reach = 6.0 * power.sqrt();
+        let burn = 1.15 * power.sqrt().max(0.5);
+        self.particle(Particle { pos, vel: Vec3::ZERO, life: 0.14, max: 0.14, size: reach * 0.75, color: [1.0, 0.95, 0.8, 1.0], kind: PKind::Flash });
+        for _ in 0..18 {
+            let dir = Vec3::new(self.rng.range(-1.0, 1.0), self.rng.range(-0.2, 1.0), self.rng.range(-1.0, 1.0)).normalize_or_zero();
+            let life = burn * self.rng.range(0.8, 1.15);
+            let size = self.rng.range(2.2, 3.2) * power.sqrt();
+            let vel = dir * reach * self.rng.range(2.0, 3.1);
+            let at = pos + dir * self.rng.range(0.2, 1.0) + Vec3::Y * 0.4;
+            self.particle(Particle { pos: at, vel, life, max: life, size, color: [1.0; 4], kind: PKind::Fireball });
         }
-        for _ in 0..12 {
-            let v = Vec3::new(self.rng.range(-2.0, 2.0), self.rng.range(1.5, 4.0), self.rng.range(-2.0, 2.0));
-            self.particle(Particle { pos, vel: v, life: 4.0, max: 4.0, size: 1.4, color: [0.12, 0.11, 0.1, 0.6], kind: PKind::Smoke });
+        for _ in 0..14 {
+            let dir = Vec3::new(self.rng.range(-1.0, 1.0), 0.0, self.rng.range(-1.0, 1.0)).normalize_or_zero();
+            let life = self.rng.range(5.0, 8.0);
+            let at = pos + dir * self.rng.range(0.5, reach * 0.6) + Vec3::Y * self.rng.range(0.8, 2.5);
+            let vel = dir * 1.5 + Vec3::Y * self.rng.range(1.5, 3.2);
+            let size = self.rng.range(2.5, 4.0);
+            self.particle(Particle { pos: at, vel, life, max: life, size, color: [0.07, 0.065, 0.06, 0.75], kind: PKind::Soot });
+        }
+        // the shock wave lifts a ring of dust off the ground
+        let ground = Vec3::new(pos.x, (pos.y - 0.4).max(0.1), pos.z);
+        for k in 0..28 {
+            let a = k as f32 / 28.0 * std::f32::consts::TAU + self.rng.range(-0.1, 0.1);
+            let dir = Vec3::new(a.sin(), 0.0, a.cos());
+            let vel = dir * self.rng.range(10.0, 16.0) + Vec3::Y * 0.6;
+            self.particle(Particle { pos: ground + dir * 0.8, vel, life: 1.8, max: 1.8, size: 1.1, color: [0.6, 0.56, 0.5, 0.5], kind: PKind::Dust });
         }
         for _ in 0..24 {
             let v = Vec3::new(self.rng.range(-12.0, 12.0), self.rng.range(2.0, 12.0), self.rng.range(-12.0, 12.0));
@@ -1057,6 +1120,10 @@ impl World {
                 PKind::Dust => (-0.3, 1.2),
                 PKind::Smoke => (-0.6, 0.6),
                 PKind::Flame => (-1.5, 1.5),
+                PKind::Flash => (0.0, 0.0),
+                // hot gas rises and the air brakes it hard
+                PKind::Fireball => (-3.0, 4.0),
+                PKind::Soot => (-0.4, 0.5),
                 PKind::Spark => (9.81, 0.3),
                 PKind::Shard => (9.81, 0.2),
                 PKind::Water => (9.81, 0.1),
@@ -1234,6 +1301,33 @@ impl World {
                     let c = mix([1.0, 0.85, 0.3, 1.0], [0.9, 0.2, 0.05, 1.0], t);
                     items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::new(s, s * 1.4, s), c).glow(1.0));
                 }
+                PKind::Flash => {
+                    let s = p.size * (0.6 + 0.4 * t);
+                    let a = (1.0 - t) * (1.0 - t);
+                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), [1.0, 0.95, 0.8, a]).glow(1.0));
+                }
+                PKind::Fireball => {
+                    // grows fast, then cools: yellow-white, orange, deep red, soot; see-through as it thins out
+                    // (self-lit colours are mixed toward 1.6x and clipped at 1, so these are the shown colours / 1.6)
+                    let s = p.size * (0.45 + 0.75 * t.sqrt());
+                    let c = if t < 0.15 {
+                        mix([0.625, 0.53, 0.25, 1.0], [0.625, 0.36, 0.08, 1.0], t / 0.15)
+                    } else if t < 0.6 {
+                        mix([0.625, 0.36, 0.08, 1.0], [0.55, 0.17, 0.035, 1.0], (t - 0.15) / 0.45)
+                    } else {
+                        mix([0.55, 0.17, 0.035, 1.0], [0.12, 0.06, 0.035, 1.0], (t - 0.6) / 0.4)
+                    };
+                    let a = if t < FIREBALL_HOT { 0.92 } else { 0.92 * (1.0 - (t - FIREBALL_HOT) / (1.0 - FIREBALL_HOT)) };
+                    let glow = (1.0 - 0.8 * t).max(0.2);
+                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::new(s, s * 0.9, s), [c[0], c[1], c[2], a]).glow(glow));
+                }
+                PKind::Soot => {
+                    // comes in as the fireball cools (from about 0.55 s), then thins as it rises and spreads
+                    let s = p.size * (0.5 + 1.2 * t);
+                    let fade_in = ((p.max - p.life - 0.55) / 0.55).clamp(0.0, 1.0);
+                    let a = p.color[3] * fade_in * ((1.0 - t) / 0.85).min(1.0);
+                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), [p.color[0], p.color[1], p.color[2], a]));
+                }
                 PKind::Spark => {
                     items.push(DrawItem::cuboid(p.pos, Vec3::splat(p.size), p.color).glow(1.0));
                 }
@@ -1256,6 +1350,15 @@ impl World {
         for (_, p) in fire_lights.into_iter().take(3) {
             let f = 0.8 + 0.2 * (time * 23.0 + p.x).sin();
             lights.push(PointLight { position: p + Vec3::new(0.0, 0.8, 0.0), radius: 7.0, color: [2.2 * f, 1.0 * f, 0.3 * f] });
+        }
+        // a fireball lights the street around it while it burns (one light per blast is plenty)
+        for p in &self.particles {
+            let t = 1.0 - p.life / p.max;
+            if p.kind == PKind::Flash || (p.kind == PKind::Fireball && t < 0.6) {
+                let k = if p.kind == PKind::Flash { 1.4 } else { 1.0 - t / 0.6 };
+                lights.push(PointLight { position: p.pos + Vec3::Y * 0.5, radius: 24.0, color: [9.0 * k, 4.6 * k, 1.4 * k] });
+                break;
+            }
         }
         for p in &self.particles {
             if p.kind == PKind::Flame && p.size > 1.0 && p.life > p.max * 0.5 {
@@ -1282,6 +1385,52 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fireball against the fireball correlation for a 9 kg propane cylinder (Lihou 1982): about 12 m across at its
+    /// widest, burning out in about 1 s, then soot that rises.
+    #[test]
+    fn a_tank_fireball_is_the_size_and_length_of_a_real_one() {
+        let mut w = World::new(5);
+        w.particles.clear();
+        let at = Vec3::new(0.0, 60.0, 0.0);
+        w.explode(at, 1.0);
+        let (mut widest, mut widest_t, mut out_t, mut top) = (0.0f32, 0.0f32, None, 0.0f32);
+        let mut t = 0.0;
+        let mut rows = Vec::new();
+        while t < 3.0 {
+            w.update_particles(DT);
+            t += DT;
+            // the burning part: puffs still hotter than deep red
+            let hot: Vec<&Particle> = w.particles.iter().filter(|p| p.kind == PKind::Fireball && 1.0 - p.life / p.max < FIREBALL_HOT).collect();
+            let across = hot
+                .iter()
+                .map(|p| {
+                    let k = 1.0 - p.life / p.max;
+                    let r = p.size * (0.45 + 0.75 * k.sqrt()) * 0.5;
+                    Vec2::new(p.pos.x - at.x, p.pos.z - at.z).length() + r
+                })
+                .fold(0.0f32, f32::max)
+                * 2.0;
+            if across > widest {
+                widest = across;
+                widest_t = t;
+            }
+            if hot.is_empty() && out_t.is_none() {
+                out_t = Some(t);
+            }
+            let soot_top = w.particles.iter().filter(|p| p.kind == PKind::Soot).map(|p| p.pos.y - at.y).fold(0.0f32, f32::max);
+            top = top.max(soot_top);
+            if [0.1f32, 0.3, 0.5, 0.8, 1.0, 2.0].iter().any(|m| (t - m).abs() < DT * 0.5) {
+                rows.push(format!("{t:.1} s: {across:.1} m across, {} burning puffs, soot top {soot_top:.1} m", hot.len()));
+            }
+        }
+        println!("{}", rows.join("\n"));
+        println!("widest {widest:.1} m at {widest_t:.2} s; burnt out at {:.2} s; soot rose to {top:.1} m in 3 s", out_t.unwrap_or(9.0));
+        assert!((10.0..14.5).contains(&widest), "widest {widest} m, expected about 12");
+        let out = out_t.expect("the fireball should burn out");
+        assert!((0.7..1.3).contains(&out), "burnt out at {out} s, expected about 1");
+        assert!(top > 6.0, "the soot should rise");
+    }
 
     #[test]
     fn a_tank_outside_blows_in_the_near_wall_and_spares_the_far_one() {

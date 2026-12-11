@@ -521,3 +521,101 @@ fn spare_cops_walk_off_instead_of_vanishing() {
     assert_eq!(vanished_close, 0, "no cop should blink out where the camera can see");
     assert!(signed_off >= 1, "they should sign off once out of sight");
 }
+
+/// A run that ends mid-tutorial: the next run picks up at the same step, and a step already done is skipped.
+#[test]
+fn the_tutorial_resumes_in_the_next_run() {
+    let mut a = app(6);
+    a.profile.tutorial_done = false;
+    a.new_run();
+    a.run.clock = 200.0;
+    frames(&mut a, 120, &["KeyW"], &[]);
+    assert_eq!(a.tutorial, Some(1));
+    // tackle now (step 4's thing), then the run ends
+    frames(&mut a, 1, &[], &["Mouse0"]);
+    frames(&mut a, 30, &[], &[]);
+    let saved = (a.profile.tutorial_step, a.profile.tutorial_seen);
+    a.new_run();
+    println!("after one run: saved step {}, seen {:#09b}; next run starts on {:?}", saved.0, saved.1, a.tutorial);
+    assert_eq!(a.tutorial, Some(1), "the next run should start where this one stopped");
+    assert!(a.tut_done_mask() & (1 << 4) != 0, "the tackle should be remembered");
+}
+
+/// A propane tank goes off by a building: the walker in the open goes down, the one behind the wall at the same distance
+/// stays up, and the player standing in the open is thrown.
+#[test]
+fn a_blast_knocks_down_the_exposed_and_spares_the_sheltered() {
+    let mut a = app(41);
+    let (blast, exposed, sheltered, spot) = crate::bot::blast_corner(&a.world).expect("a building corner with open ground round it");
+    let walkers: Vec<usize> = (0..a.people.list.len()).filter(|&i| a.people.list[i].role == Role::Walker && !a.people.list[i].gone).collect();
+    let (we, ws) = (walkers[0], walkers[1]);
+    place(&mut a, spot, yaw_to(spot, blast));
+    let tank = (0..a.world.props.len()).find(|&i| a.world.defs[a.world.props[i].def].explosive && !a.world.props[i].gone).expect("a propane tank");
+    let body = a.world.props[tank].body;
+    let b = &mut a.world.physics.world.bodies[body];
+    b.set_translation(blast, true);
+    b.set_linvel(Vec3::ZERO, true);
+    a.world.props[tank].fuse = 0.001;
+    a.people.put(&mut a.world, we, exposed);
+    a.people.put(&mut a.world, ws, sheltered);
+    a.people.bust_immune = 5.0;
+    frames(&mut a, 1, &[], &[]);
+    let chest = |p: Vec3| p + Vec3::Y * 1.2;
+    println!(
+        "blast at ({:.1}, {:.1}): open walker {:.1} m away down {}; sheltered walker {:.1} m away down {}; player {:.1} m away flopped {}",
+        blast.x,
+        blast.z,
+        chest(exposed).distance(blast),
+        a.people.list[we].down.is_some(),
+        chest(sheltered).distance(blast),
+        a.people.list[ws].down.is_some(),
+        chest(spot).distance(blast),
+        a.player.flop.is_some()
+    );
+    assert_eq!(a.world.stats.booms, 1, "the tank should have gone off");
+    assert!(a.people.list[we].down.is_some(), "the walker in the open should go down");
+    assert!(a.people.list[ws].down.is_none(), "the walker behind the wall should stay up");
+    assert!(a.player.flop.is_some(), "the player in the open should be thrown");
+}
+
+/// A busy moment in one spot: six score popups, two big ones and three people talking at once. Every label finds its own
+/// space: none covers a HUD panel, a speech bubble or another popup.
+#[test]
+fn popups_and_bubbles_never_pile_up() {
+    let mut a = app(43);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    frames(&mut a, 30, &[], &[]);
+    let ahead = a.player.pos + a.player.forward() * 7.0;
+    let walkers: Vec<usize> = (0..a.people.list.len()).filter(|&i| a.people.list[i].role == Role::Walker && !a.people.list[i].gone).take(3).collect();
+    for (k, &i) in walkers.iter().enumerate() {
+        let at = ahead + a.player.right() * (k as f32 * 0.6 - 0.6);
+        let y = a.world.ground_y(at.x, at.z, at.y + 2.0);
+        a.people.put(&mut a.world, i, Vec3::new(at.x, y, at.z));
+        a.people.list[i].say = Some((["I didn't see anything!", "Not today!", "Somebody call somebody!"][k].to_string(), 3.0));
+    }
+    for (k, text) in ["+10 FIRE ×1.50", "+94 WRECK ×2.75", "+110 KNOCKDOWN ×2.75", "+44 WRECK ×1.25", "+30 AIRTIME", "+12 WINDOW"].iter().enumerate() {
+        a.run.popup(text.to_string(), Some(ahead + Vec3::Y * (k as f32 * 0.05)), 0xffe27a, false);
+    }
+    a.run.popup("+400 BOOM".into(), Some(ahead), 0xffe27a, true);
+    a.run.popup("ADRENALINE RUSH +5 s".into(), None, 0x7dffb0, true);
+    frames(&mut a, 1, &[], &[]);
+    let mut ui = bt_engine::ui::Ui::new();
+    ui.begin(1280, 720, 1.0);
+    let taken = crate::hud::draw(&mut ui, &a);
+    // everything after the fixed panels was placed by the layout; count overlapping pairs among all of it
+    let rects = &taken.0;
+    let overlap = |p: &[f32; 4], q: &[f32; 4]| p[0] < q[0] + q[2] && p[0] + p[2] > q[0] && p[1] < q[1] + q[3] && p[1] + p[3] > q[1];
+    let mut bad = Vec::new();
+    for i in 0..rects.len() {
+        for j in (i + 1)..rects.len() {
+            if overlap(&rects[i], &rects[j]) {
+                bad.push((i, j));
+            }
+        }
+    }
+    println!("{} boxes on screen (panels, labels, arrows, bubbles, popups); overlapping pairs: {:?}", rects.len(), bad);
+    assert!(rects.len() >= 4 + 3 + 8, "expected the panels, 3 bubbles and 8 popups, got {}", rects.len());
+    assert!(bad.is_empty(), "overlapping boxes: {bad:?} in {rects:?}");
+}

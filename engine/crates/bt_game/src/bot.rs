@@ -330,6 +330,54 @@ struct Second {
     sim_ms: Vec<f32>,
 }
 
+/// A spot by a building where a blast has someone in the open and someone round the corner at about the same distance.
+/// Returns (blast, exposed feet, sheltered feet, another exposed spot for the player).
+pub fn blast_corner(w: &crate::world::World) -> Option<(Vec3, Vec3, Vec3, Vec3)> {
+    let g0 = w.ground_y(w.town.spawn.x, w.town.spawn.z, w.town.spawn.y + 1.0);
+    let flat = |x: f32, z: f32| -> Option<Vec3> {
+        let y = w.ground_y(x, z, g0 + 1.4);
+        let feet = Vec3::new(x, y, z);
+        ((y - g0).abs() < 0.3 && !w.solid_at(feet + Vec3::Y * 1.2, 0.35) && !w.solid_at(feet + Vec3::Y * 0.5, 0.3)).then_some(feet)
+    };
+    for b in &w.town.nav_blocks {
+        let (cx, cz) = ((b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5);
+        let (hx, hz) = ((b[2] - b[0]) * 0.5, (b[3] - b[1]) * 0.5);
+        if hx < 3.0 || hz < 3.0 || hx > 14.0 || hz > 14.0 {
+            continue;
+        }
+        // just outside each corner, on the diagonal
+        for (sx, sz) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+            for side in 0..2 {
+                // 1.5 m out from one face, 2 m short of the corner
+                let (x, z) = if side == 0 { (cx + sx * (hx + 1.5), cz + sz * (hz - 2.0)) } else { (cx + sx * (hx - 2.0), cz + sz * (hz + 1.5)) };
+                let Some(feet) = flat(x, z) else { continue };
+                let blast = feet + Vec3::Y * 0.4;
+                let (mut exposed, mut sheltered, mut other) = (None, None, None);
+                for k in 0..72 {
+                    let ang = k as f32 * std::f32::consts::TAU / 72.0;
+                    for r in [5.0f32, 5.5, 6.0] {
+                        let Some(p) = flat(blast.x + ang.cos() * r, blast.z + ang.sin() * r) else { continue };
+                        let chest = p + Vec3::Y * 1.2;
+                        if w.clear_line(blast + Vec3::Y * 0.3, chest) {
+                            if exposed.is_none() {
+                                exposed = Some(p);
+                            } else if other.is_none() && exposed.is_some_and(|e: Vec3| e.distance(p) > 3.0) {
+                                other = Some(p);
+                            }
+                        } else if sheltered.is_none() && w.clear_line(chest, chest + (blast - chest).normalize() * 0.6) {
+                            sheltered = Some(p);
+                        }
+                    }
+                }
+                if let (Some(e), Some(s), Some(o)) = (exposed, sheltered, other) {
+                    return Some((blast, e, s, o));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn main(args: &[String]) {
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("bot-out"));
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -368,7 +416,8 @@ pub fn main(args: &[String]) {
     };
 
     let t_build = bt_engine::clock::now();
-    let mut app = App::new(Box::new(MemStore::default()), false, false, seed);
+    let touch = args.iter().any(|a| a == "--touch");
+    let mut app = App::new(Box::new(MemStore::default()), touch, false, seed);
     let build_ms = (bt_engine::clock::now() - t_build) * 1000.0;
     let mut raw = RawInput::default();
     let frame = |app: &mut App, raw: &RawInput| {
@@ -376,6 +425,131 @@ pub fn main(args: &[String]) {
         app.update(raw, DT, w, h, 1.0);
         ((bt_engine::clock::now() - t0) * 1000.0) as f32
     };
+
+    // `--hud`: a busy moment in one spot (six popups, two big ones, three people talking), shot once, then stop
+    if args.iter().any(|a| a == "--hud") {
+        app.settings.warning_seen = true;
+        app.profile.tutorial_done = true;
+        app.new_run();
+        app.run.clock = 200.0;
+        for _ in 0..30 {
+            frame(&mut app, &raw);
+        }
+        let ahead = app.player.pos + app.player.forward() * 7.0;
+        let walkers: Vec<usize> =
+            (0..app.people.list.len()).filter(|&i| app.people.list[i].role == crate::people::Role::Walker && !app.people.list[i].gone).take(3).collect();
+        for (k, &i) in walkers.iter().enumerate() {
+            let at = ahead + app.player.right() * (k as f32 * 0.6 - 0.6);
+            let y = app.world.ground_y(at.x, at.z, at.y + 2.0);
+            app.people.put(&mut app.world, i, Vec3::new(at.x, y, at.z));
+            app.people.list[i].say = Some((["I didn't see anything!", "Not today!", "Somebody call somebody!"][k].to_string(), 3.0));
+        }
+        for (k, text) in ["+10 FIRE ×1.50", "+94 WRECK ×2.75", "+110 KNOCKDOWN ×2.75", "+44 WRECK ×1.25", "+30 AIRTIME", "+12 WINDOW"].iter().enumerate() {
+            app.run.popup(text.to_string(), Some(ahead + Vec3::Y * (k as f32 * 0.05)), 0xffe27a, false);
+        }
+        app.run.popup("+400 BOOM".into(), Some(ahead), 0xffe27a, true);
+        app.run.popup("ADRENALINE RUSH +5 s".into(), None, 0x7dffb0, true);
+        frame(&mut app, &raw);
+        shoot(&app, "hud_busy", &mut renderer, &mut quality);
+        return;
+    }
+
+    // `--boom`: a propane tank by a building, filmed from 14 m at fixed times after it goes off, then stop
+    if args.iter().any(|a| a == "--boom") {
+        app.settings.warning_seen = true;
+        app.profile.tutorial_done = true;
+        app.new_run();
+        app.run.clock = 200.0;
+        app.run.stashes.clear();
+        // open ground near the start: a 12 m ball round the blast with nothing solid in it
+        let spawn = app.world.town.spawn;
+        let g0 = app.world.ground_y(spawn.x, spawn.z, spawn.y + 1.0);
+        let around = |c: Vec3| -> Vec<Vec3> {
+            (0..24)
+                .map(|k| {
+                    let a = k as f32 * 2.4;
+                    let y = 1.0 - (k as f32 + 0.5) / 12.0;
+                    let r = (1.0 - y * y).max(0.0).sqrt();
+                    c + Vec3::Y * 3.0 + Vec3::new(a.cos() * r, y, a.sin() * r) * 6.0
+                })
+                .collect()
+        };
+        let open = (1..40).flat_map(|ring| (0..(ring * 6)).map(move |k| (ring, k))).find_map(|(ring, k)| {
+            let a = k as f32 * std::f32::consts::TAU / (ring * 6) as f32;
+            let r = ring as f32 * 4.0;
+            let x = spawn.x + a.cos() * r;
+            let z = spawn.z + a.sin() * r;
+            let y = app.world.ground_y(x, z, g0 + 1.4);
+            let c = Vec3::new(x, y + 0.4, z);
+            ((y - g0).abs() < 0.3 && around(c).iter().all(|&b| b.y < y + 0.2 || (!app.world.solid_at(b, 0.4) && app.world.clear_line(c + Vec3::Y * 0.5, b))))
+                .then_some(c)
+        });
+        let Some(blast) = open else {
+            println!("no open ground found");
+            return;
+        };
+        // the spot whose camera (4 m behind, 2.5 m up) sees the most of that ball
+        let ball = around(blast);
+        let watch = (0..72)
+            .map(|k| k as f32 * std::f32::consts::TAU / 72.0)
+            .flat_map(|a| [14.0f32, 16.0, 18.0].map(|r| Vec3::new(blast.x + a.cos() * r, g0, blast.z + a.sin() * r)))
+            .filter_map(|p| {
+                let y = app.world.ground_y(p.x, p.z, g0 + 1.4);
+                let feet = Vec3::new(p.x, y, p.z);
+                if (y - g0).abs() > 0.3 || app.world.solid_at(feet + Vec3::Y * 1.2, 0.35) {
+                    return None;
+                }
+                let back = (feet - blast).normalize_or_zero();
+                let cam = feet + back * 4.0 + Vec3::Y * 2.5;
+                if app.world.solid_at(cam, 0.3) {
+                    return None;
+                }
+                let seen = ball.iter().filter(|&&b| app.world.clear_line(cam, b)).count();
+                Some((seen, feet))
+            })
+            .max_by_key(|&(seen, _)| seen)
+            .map(|(seen, feet)| {
+                println!("watching from a spot that sees {seen} of 24 points round the blast");
+                feet
+            });
+        let Some(watch) = watch else {
+            println!("no clear spot to watch from");
+            return;
+        };
+        let d = blast - watch;
+        // turned a little away, so the player isn't standing in front of it
+        app.player.reset(&mut app.world, watch, d.x.atan2(d.z) + 0.38);
+        for _ in 0..90 {
+            frame(&mut app, &raw);
+            app.run.clock = 200.0;
+        }
+        let tank = (0..app.world.props.len()).find(|&i| app.world.defs[app.world.props[i].def].explosive && !app.world.props[i].gone).expect("a tank");
+        let body = app.world.props[tank].body;
+        app.world.physics.world.bodies[body].set_translation(blast, true);
+        app.world.physics.world.bodies[body].set_linvel(Vec3::ZERO, true);
+        app.world.props[tank].fuse = 0.001;
+        let marks = [0.03f32, 0.12, 0.3, 0.55, 0.85, 1.3, 2.0, 3.5];
+        let mut t = 0.0f32;
+        let mut booms = 0;
+        let mut next = 0;
+        while next < marks.len() {
+            frame(&mut app, &raw);
+            app.run.clock = 200.0;
+            if booms == 0 && app.world.stats.booms > 0 {
+                booms = 1;
+                t = 0.0;
+            }
+            if booms > 0 {
+                t += DT;
+                if t >= marks[next] {
+                    shoot(&app, &format!("boom_{:02}_{:04}ms", next, (marks[next] * 1000.0) as u32), &mut renderer, &mut quality);
+                    next += 1;
+                }
+            }
+        }
+        println!("boom at ({:.1}, {:.1}, {:.1}) watched from {:.1} m; {} shots", blast.x, blast.y, blast.z, d.length(), shots.len());
+        return;
+    }
 
     // the menus first
     frame(&mut app, &raw);
@@ -434,6 +608,10 @@ pub fn main(args: &[String]) {
     let (mut peak, mut clipped, mut samples) = (0.0f32, 0usize, 0usize);
     let mut sec_sq = 0.0f64;
     let mut rms_secs: Vec<f32> = Vec::new();
+    let mut meter = bt_engine::audio::Loudness::new();
+    let mut least_gain = 1.0f32;
+    let mut limited_frames = 0usize;
+    let mut audio_frames = 0usize;
     let mut played = [0usize; 4];
     let (mut listener, mut right) = (Vec3::ZERO, Vec3::X);
     let mut near_quiet = 0usize;
@@ -519,6 +697,12 @@ pub fn main(args: &[String]) {
             synth.handle(c);
         }
         synth.render(&mut abuf);
+        meter.push(&abuf);
+        audio_frames += 1;
+        least_gain = least_gain.min(synth.last_reduction);
+        if synth.last_reduction < 0.99 {
+            limited_frames += 1;
+        }
         for v in &abuf {
             peak = peak.max(v.abs());
             if v.abs() > 1.0 {
@@ -534,11 +718,12 @@ pub fn main(args: &[String]) {
         }
 
         // camera: inside a solid, or a wall between it and the player's head
-        if app.screen == Screen::Play && !app.player.first_person {
+        if app.screen == Screen::Play {
             play_frames += 1;
             let eye = app.camera.eye;
             let phys = &app.world.physics.world;
-            let inside = phys.intersect_shape(Pose::from_parts(eye, Quat::IDENTITY), &Ball::new(0.1), QueryFilter::only_fixed()).next().is_some();
+            // a ball round the near plane (0.1 m out, 0.13 m to its corners): anything solid in it shows as a cut-open wall
+            let inside = phys.intersect_shape(Pose::from_parts(eye, Quat::IDENTITY), &Ball::new(0.13), QueryFilter::only_fixed()).next().is_some();
             let head = app.player.center(&app.world) + Vec3::Y * 0.6;
             let to = eye - head;
             let len = to.length();
@@ -701,14 +886,19 @@ pub fn main(args: &[String]) {
     );
     let _ = writeln!(
         report,
-        "camera (third person, {play_frames} frames): eye inside something solid {cam_inside} ({:.2}%), a wall between it and the player {cam_blocked} ({:.2}%)",
+        "camera ({play_frames} frames in play, both views): near plane inside something solid {cam_inside} ({:.2}%), a wall between it and the player {cam_blocked} ({:.2}%)",
         100.0 * cam_inside as f32 / play_frames.max(1) as f32,
         100.0 * cam_blocked as f32 / play_frames.max(1) as f32
     );
     rms_secs.sort_by(|a, b| a.total_cmp(b));
     let _ = writeln!(
         report,
-        "sound (offline synth, 48 kHz): peak {peak:.3}, samples over 1.0: {clipped}; loudness per second (RMS) median {:.3}, max {:.3}; sounds played: music {}, sfx {}, ambience {}, ui {}; within 20 m but under 5% gain: {near_quiet} of {near_total}",
+        "sound (offline synth, 48 kHz): integrated loudness {:.1} LUFS (BS.1770), loudest 3 s {:.1} LUFS; peak {peak:.3} ({:.1} dBFS), samples over 1.0: {clipped}; limiter acting in {:.1}% of frames, deepest {:.1} dB; loudness per second (RMS) median {:.3}, max {:.3}; sounds played: music {}, sfx {}, ambience {}, ui {}; within 20 m but under 5% gain: {near_quiet} of {near_total}",
+        meter.integrated(),
+        meter.short_term_max(),
+        20.0 * peak.max(1e-6).log10(),
+        100.0 * limited_frames as f32 / audio_frames.max(1) as f32,
+        20.0 * least_gain.max(1e-6).log10(),
         rms_secs.get(rms_secs.len() / 2).copied().unwrap_or(0.0),
         rms_secs.last().copied().unwrap_or(0.0),
         played[0],

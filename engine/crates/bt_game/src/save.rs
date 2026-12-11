@@ -53,6 +53,9 @@ pub struct Profile {
     pub streak: u32,
     pub streak_day: i64,
     pub tutorial_done: bool,
+    /// The tutorial step to pick up at next run, and the steps already shown done (a bit each).
+    pub tutorial_step: usize,
+    pub tutorial_seen: u8,
     /// Play time since the last break reminder, seconds.
     pub since_break: f32,
 }

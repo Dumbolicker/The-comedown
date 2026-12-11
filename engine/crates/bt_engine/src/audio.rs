@@ -176,9 +176,31 @@ pub struct Synth {
     rng: Rng,
     /// Peak absolute sample of the last rendered block, for tests and meters.
     pub last_peak: f32,
+    /// The output limiter: a short delay line, so the gain is already down when a peak arrives.
+    lim_buf: Vec<[f32; 2]>,
+    lim_i: usize,
+    lim_target: f32,
+    lim_hold: usize,
+    lim_gain: f32,
+    /// The lowest limiter gain in the last rendered block (1: it didn't act), for tests and meters.
+    pub last_reduction: f32,
 }
 
 const MAX_VOICES: usize = 96;
+/// Make-up gain ahead of the limiter (+3.3 dB): with the default volumes a run measures about -23 LUFS integrated, inside
+/// the -24 +/-2 LKFS home-platform target (ITU-R BS.2434), while the limiter keeps stacked explosions under the ceiling.
+/// Phones add their own trim on top (see the game's audio frame) for the -18 portable target.
+pub const MAKEUP: f32 = 1.46;
+/// The limiter's ceiling: -1 dBFS (sample peak), the maximum peak the mobile loudness guidance asks for.
+pub const CEILING: f32 = 0.891;
+
+/// The safety behind the limiter: straight up to 0.95, then bent smoothly so nothing passes 1.0.
+fn knee(x: f32) -> f32 {
+    let a = x.abs();
+    if a <= 0.95 { x } else { x.signum() * (0.95 + 0.05 * ((a - 0.95) / 0.05).tanh()) }
+}
+/// Look-ahead, samples at 48 kHz (1.3 ms).
+const LOOKAHEAD: usize = 64;
 
 impl Synth {
     pub fn new(sample_rate: f32) -> Self {
@@ -195,6 +217,12 @@ impl Synth {
             bird_timer: 2.0,
             rng: Rng::new(0xb0b),
             last_peak: 0.0,
+            lim_buf: vec![[0.0; 2]; LOOKAHEAD],
+            lim_i: 0,
+            lim_target: 1.0,
+            lim_hold: 0,
+            lim_gain: 1.0,
+            last_reduction: 1.0,
         }
     }
 
@@ -308,6 +336,10 @@ impl Synth {
         let sr = self.sample_rate;
         let dt = 1.0 / sr;
         let mut peak: f32 = 0.0;
+        let mut reduction: f32 = 1.0;
+        // the limiter's gain gets where it's going within the look-ahead, and lets go over about 150 ms
+        let attack = 1.0 - (-5.0 / LOOKAHEAD as f32).exp();
+        let release = 1.0 - (-dt / 0.15).exp();
         let gains = [self.bus_gain(Bus::Music), self.bus_gain(Bus::Sfx), self.bus_gain(Bus::Ambience), self.bus_gain(Bus::Ui)];
         let amb_gain = gains[2] * self.ambience;
         for frame in out.chunks_exact_mut(2) {
@@ -388,12 +420,31 @@ impl Synth {
                 l += (rumble + wind) * amb_gain * 0.35;
                 r += (rumble * 0.9 - wind) * amb_gain * 0.35;
             }
-            // soft clip so stacked explosions can't hurt anyone's ears
-            let (l, r) = (l.tanh(), r.tanh());
+            // make-up gain, then a look-ahead peak limiter: the gain needed for the newest sample is held for the
+            // look-ahead and eased toward, so it is already down when that sample comes out of the delay line
+            let (l, r) = (l * MAKEUP, r * MAKEUP);
+            let level = l.abs().max(r.abs());
+            let need = if level > CEILING { CEILING / level } else { 1.0 };
+            if need <= self.lim_target {
+                self.lim_target = need;
+                self.lim_hold = LOOKAHEAD;
+            } else if self.lim_hold > 0 {
+                self.lim_hold -= 1;
+            } else {
+                self.lim_target += (need - self.lim_target) * release;
+            }
+            let k = if self.lim_target < self.lim_gain { attack } else { 1.0 };
+            self.lim_gain += (self.lim_target - self.lim_gain) * k;
+            let [dl, dr] = std::mem::replace(&mut self.lim_buf[self.lim_i], [l, r]);
+            self.lim_i = (self.lim_i + 1) % LOOKAHEAD;
+            reduction = reduction.min(self.lim_gain);
+            // and a knee behind it, for anything the limiter couldn't catch in time
+            let (l, r) = (knee(dl * self.lim_gain), knee(dr * self.lim_gain));
             frame[0] = l;
             frame[1] = r;
             peak = peak.max(l.abs()).max(r.abs());
         }
+        self.last_reduction = reduction;
         // birds: a chirp every few seconds while there's ambience
         let block = out.len() as f32 / 2.0 / sr;
         self.bird_timer -= block;
@@ -408,6 +459,98 @@ impl Synth {
             }
         }
         self.last_peak = peak;
+    }
+}
+
+/// A two-pole IIR filter section (direct form I).
+#[derive(Clone, Copy)]
+struct Biquad {
+    b: [f64; 3],
+    a: [f64; 2],
+    x: [f64; 2],
+    y: [f64; 2],
+}
+
+impl Biquad {
+    const fn new(b: [f64; 3], a: [f64; 2]) -> Self {
+        Self { b, a, x: [0.0; 2], y: [0.0; 2] }
+    }
+
+    fn run(&mut self, v: f64) -> f64 {
+        let o = self.b[0] * v + self.b[1] * self.x[0] + self.b[2] * self.x[1] - self.a[0] * self.y[0] - self.a[1] * self.y[1];
+        self.x = [v, self.x[0]];
+        self.y = [o, self.y[0]];
+        o
+    }
+}
+
+/// A loudness meter after ITU-R BS.1770-4 for stereo at 48 kHz: K-weighting (the head's high-shelf and a low cut),
+/// mean square in 100 ms steps, 400 ms blocks with 75% overlap, gated at -70 LUFS and then 10 LU under the ungated
+/// level. LUFS and LKFS are the same unit.
+pub struct Loudness {
+    k: [[Biquad; 2]; 2],
+    acc: f64,
+    n: usize,
+    /// Mean square per 100 ms, both channels summed (the standard weights left and right 1.0).
+    steps: Vec<f64>,
+}
+
+impl Default for Loudness {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Loudness {
+    pub fn new() -> Self {
+        let shelf = Biquad::new([1.53512485958697, -2.69169618940638, 1.19839281085285], [-1.69065929318241, 0.73248077421585]);
+        let low_cut = Biquad::new([1.0, -2.0, 1.0], [-1.99004745483398, 0.99007225036621]);
+        Self { k: [[shelf, low_cut]; 2], acc: 0.0, n: 0, steps: Vec::new() }
+    }
+
+    /// Adds interleaved stereo samples at 48 kHz.
+    pub fn push(&mut self, interleaved: &[f32]) {
+        for f in interleaved.chunks_exact(2) {
+            for (c, &v) in f.iter().enumerate() {
+                let [a, b] = &mut self.k[c];
+                let w = b.run(a.run(v as f64));
+                self.acc += w * w;
+            }
+            self.n += 1;
+            if self.n == 4800 {
+                self.steps.push(self.acc / 4800.0);
+                self.acc = 0.0;
+                self.n = 0;
+            }
+        }
+    }
+
+    fn lufs(z: f64) -> f64 {
+        -0.691 + 10.0 * z.max(1e-12).log10()
+    }
+
+    /// Mean squares of every window of `len` steps, sliding one step (100 ms) at a time.
+    fn windows(&self, len: usize) -> Vec<f64> {
+        if self.steps.len() < len {
+            return Vec::new();
+        }
+        self.steps.windows(len).map(|w| w.iter().sum::<f64>() / len as f64).collect()
+    }
+
+    /// Integrated (programme) loudness so far, LUFS; -70 if it's all silence.
+    pub fn integrated(&self) -> f32 {
+        let blocks: Vec<f64> = self.windows(4).into_iter().filter(|&z| Self::lufs(z) > -70.0).collect();
+        if blocks.is_empty() {
+            return -70.0;
+        }
+        let gate = Self::lufs(blocks.iter().sum::<f64>() / blocks.len() as f64) - 10.0;
+        let kept: Vec<f64> = blocks.into_iter().filter(|&z| Self::lufs(z) > gate).collect();
+        Self::lufs(kept.iter().sum::<f64>() / kept.len().max(1) as f64) as f32
+    }
+
+    /// The loudest 3 s stretch (short-term loudness), LUFS.
+    pub fn short_term_max(&self) -> f32 {
+        self.windows(30).into_iter().map(Self::lufs).fold(-70.0, f64::max) as f32
     }
 }
 
@@ -432,6 +575,77 @@ mod tests {
         }
     }
 
+    /// Ten explosions at once stay under the ceiling with the limiter doing the work (not the clip), and a lone quiet
+    /// sound passes at the make-up gain, untouched.
+    #[test]
+    fn the_limiter_holds_the_ceiling_and_leaves_quiet_sounds_alone() {
+        let sr = 48_000.0;
+        let boom = || Tone::new(Wave::Noise, 0.0, 0.0, 0.8, 0.9).lp(900.0).env(0.002, 0.3);
+        let mut s = Synth::new(sr);
+        s.handle(Command::Volumes(Volumes { master: 1.0, music: 1.0, sfx: 1.0, ambience: 0.0 }));
+        for _ in 0..10 {
+            s.handle(Command::Play { tones: vec![boom(), Tone::new(Wave::Sine, 60.0, 40.0, 0.8, 0.9)], bus: Bus::Sfx, at: None, gain: 1.0 });
+        }
+        let mut buf = vec![0.0f32; 2 * 4800];
+        let (mut peak, mut least) = (0.0f32, 1.0f32);
+        for _ in 0..10 {
+            s.render(&mut buf);
+            peak = peak.max(s.last_peak);
+            least = least.min(s.last_reduction);
+        }
+        // a quiet beep on its own, after everything has let go
+        let mut q = Synth::new(sr);
+        q.handle(Command::Volumes(Volumes { master: 1.0, music: 1.0, sfx: 1.0, ambience: 0.0 }));
+        q.handle(Command::Play { tones: vec![Tone::new(Wave::Sine, 440.0, 440.0, 0.5, 0.1).env(0.01, 10.0)], bus: Bus::Sfx, at: None, gain: 1.0 });
+        let mut b2 = vec![0.0f32; 2 * 4800];
+        q.render(&mut b2);
+        let qpeak = q.last_peak;
+        println!(
+            "10 booms at once: peak {peak:.3}, limiter down to {least:.3} ({:.1} dB); a quiet beep: peak {qpeak:.3}, limiter {:.3}",
+            20.0 * least.log10(),
+            q.last_reduction
+        );
+        assert!(peak <= 1.0, "peak {peak}");
+        assert!(peak > CEILING - 0.05 && peak < CEILING + 0.04, "the limiter should hold it at the ceiling, peak {peak}");
+        assert!(least < 0.5, "the limiter should have acted");
+        assert_eq!(q.last_reduction, 1.0, "a quiet sound shouldn't move the limiter");
+        // the beep: gain 0.1 x make-up, panned centre (equal power: x 0.707), passed straight through
+        let want = 0.1 * MAKEUP * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((qpeak - want).abs() < want * 0.03, "quiet beep peak {qpeak}, expected {want}");
+    }
+
+    /// The meter against BS.1770's own calibration: a 997 Hz sine at 0 dBFS in one channel reads -3.01 LUFS; in both,
+    /// 0. At -20 dBFS in both it reads -20, and silence stays out of the measurement.
+    #[test]
+    fn the_loudness_meter_reads_the_standard_tones() {
+        let sine = |amp: f32, left: bool, right: bool, secs: f32| -> Vec<f32> {
+            let n = (48_000.0 * secs) as usize;
+            (0..n)
+                .flat_map(|i| {
+                    let v = amp * (TAU * 997.0 * i as f32 / 48_000.0).sin();
+                    [if left { v } else { 0.0 }, if right { v } else { 0.0 }]
+                })
+                .collect()
+        };
+        let read = |buf: &[f32]| {
+            let mut m = Loudness::new();
+            m.push(buf);
+            m.integrated()
+        };
+        let one = read(&sine(1.0, true, false, 5.0));
+        let both = read(&sine(1.0, true, true, 5.0));
+        let quiet = read(&sine(0.1, true, true, 5.0));
+        // ten seconds of silence then the quiet tone: the gate keeps the silence out
+        let mut gated = vec![0.0f32; 2 * 48_000 * 10];
+        gated.extend(sine(0.1, true, true, 5.0));
+        let with_silence = read(&gated);
+        println!("997 Hz: one channel at 0 dBFS {one:.2} LUFS, both {both:.2}, both at -20 dBFS {quiet:.2}, after 10 s of silence {with_silence:.2}");
+        assert!((one + 3.01).abs() < 0.1, "one channel read {one}");
+        assert!(both.abs() < 0.1, "both channels read {both}");
+        assert!((quiet + 20.0).abs() < 0.1, "-20 dBFS read {quiet}");
+        assert!((with_silence - quiet).abs() < 0.2, "silence should be gated out: {with_silence} vs {quiet}");
+    }
+
     #[test]
     fn score_plays_at_94_bpm_and_stays_in_range() {
         let sr = 48_000.0;
@@ -454,8 +668,9 @@ mod tests {
         println!("four bars at {BPM} BPM: {} steps, rms {rms:.3}, peak {peak:.2}", s.score.step);
         assert!((s.score.step as i32 - 64).abs() <= 1, "steps {}", s.score.step);
         assert!(peak <= 1.0 && rms > 0.01, "rms {rms} peak {peak}");
-        // with everything muted it's silent
+        // with everything muted it's silent (once the limiter's 1.3 ms look-ahead has played out)
         s.handle(Command::Volumes(Volumes { master: 0.0, ..Volumes::default() }));
+        s.render(&mut buf);
         s.render(&mut buf);
         assert!(s.last_peak < 1e-6);
     }

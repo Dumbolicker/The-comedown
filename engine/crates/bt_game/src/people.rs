@@ -273,6 +273,17 @@ impl People {
         }
     }
 
+    /// Moves person `i` to stand at `at` (feet), still and with no path: for tests and set pieces.
+    pub fn put(&mut self, world: &mut World, i: usize, at: Vec3) {
+        let p = &mut self.list[i];
+        p.pos = at;
+        p.vel = Vec3::ZERO;
+        p.vy = 0.0;
+        p.path.clear();
+        p.path_i = 0;
+        world.physics.world.bodies[p.body].set_translation(at + Vec3::Y * CENTER_Y, true);
+    }
+
     pub fn count(&self, role: Role) -> usize {
         self.list.iter().filter(|p| p.role == role && !p.gone).count()
     }
@@ -467,10 +478,10 @@ impl People {
         }
         for &(at, radius, power) in &world.blasts.clone() {
             for i in 0..self.list.len() {
-                let d = self.list[i].pos.distance(at);
-                if d < radius && self.list[i].down.is_none() && !self.list[i].gone {
-                    let dir = ((self.list[i].pos - at).normalize_or_zero() + Vec3::Y * 0.6).normalize_or_zero();
-                    let v = dir * (24.0 * power / (1.0 + d * d * 0.25)).clamp(4.0, 18.0);
+                if self.list[i].down.is_some() || self.list[i].gone {
+                    continue;
+                }
+                if let Some(v) = world.blast_push(at, radius, power, self.list[i].pos + Vec3::Y * 1.2) {
                     self.knock(world, i, v, true, None);
                 }
             }
