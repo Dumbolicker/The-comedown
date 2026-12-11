@@ -40,6 +40,24 @@ pub enum Device {
     Touch,
 }
 
+/// A bystander phoning it in: when the timer runs out the heat lands, unless they get knocked down first.
+#[derive(Clone, Copy, Debug)]
+pub struct Call {
+    pub witness: usize,
+    pub t: f32,
+    pub heat: f32,
+}
+
+/// Seconds a bystander spends on the phone before the call counts.
+pub const CALL_SECS: f32 = 2.5;
+/// Heat a knockdown adds: seen by a cop, phoned in by a bystander, or nobody saw.
+pub const HEAT_COP_SAW: f32 = 0.45;
+pub const HEAT_CALLED_IN: f32 = 0.4;
+pub const HEAT_UNSEEN: f32 = 0.1;
+
+pub const LINES_CALL: [&str; 6] =
+    ["Yeah, police? Hi.", "I'm calling the cops!", "911? There's a maniac on Main.", "I'm filming this!", "Somebody stop that guy!", "Officer! OFFICER!"];
+
 /// What a renderer was last given (see `App::sync_renderer`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderSync {
@@ -122,6 +140,8 @@ pub struct App {
     /// Goes up whenever the town is rebuilt, so the renderer re-uploads the static scenery.
     pub statics_version: u64,
     worry_t: f32,
+    /// Bystanders on the phone to the police about something they saw.
+    pub calls: Vec<Call>,
     was_comedown: bool,
 }
 
@@ -198,6 +218,7 @@ impl App {
             quality_override: None,
             statics_version: 1,
             worry_t: 0.0,
+            calls: Vec::new(),
             was_comedown: false,
         }
     }
@@ -242,6 +263,7 @@ impl App {
                 break;
             }
         }
+        self.calls.clear();
         self.tutorial = if self.profile.tutorial_done { None } else { Some(0) };
         self.tut_progress = 0.0;
         self.acc = 0.0;
@@ -269,9 +291,12 @@ impl App {
     /// One displayed frame: input, the fixed-step simulation, the scene, the interface and the sound commands.
     /// `w`, `h`: the surface in physical pixels; `dpr`: physical pixels per logical pixel.
     pub fn update(&mut self, raw: &RawInput, dt: f32, w: u32, h: u32, dpr: f32) {
+        // smoothed over about half a second of real time, however few frames that is (and before the clamp below,
+        // so a 3 fps machine reads 3)
+        let real = dt.max(1e-3);
+        self.fps += (1.0 / real - self.fps) * (1.0 - (-real / 0.5).exp());
         let dt = dt.clamp(0.0, 0.1);
         self.time += dt;
-        self.fps += ((1.0 / dt.max(1e-3)) - self.fps) * 0.05;
         let lw = w as f32 / dpr;
         let lh = h as f32 / dpr;
         self.screen_px = (lw, lh);
@@ -410,6 +435,7 @@ impl App {
         let cam = self.cam_eye;
         self.people.update(&mut self.world, DT * ws, cam);
         self.events(&mods);
+        self.update_calls();
         // stashes
         if self.player.flop.is_none() && !mods.object {
             if let Some(s) = self.run.collect(self.player.pos) {
@@ -540,6 +566,67 @@ impl App {
             || (self.people.drone.active && self.people.drone.crashed.is_none())
     }
 
+    /// A knockdown: a cop who sees it brings heat at once; a bystander who sees it phones it in (stop them and the
+    /// call drops); if nobody saw, a little.
+    fn report(&mut self, victim: usize, at: Vec3) {
+        let eye = at + Vec3::Y * 0.8;
+        let sees = |p: &crate::people::Person, range: f32| p.pos.distance(at) < range && self.world.clear_line(p.pos + Vec3::Y * 1.6, eye);
+        let cop = self.people.list.iter().any(|p| p.role == Role::Cop && !p.gone && p.down.is_none() && sees(p, 40.0));
+        if cop {
+            self.run.add_heat(HEAT_COP_SAW);
+            return;
+        }
+        // already on the phone? they add it to the same call
+        if let Some(c) = self.calls.iter_mut().find(|c| {
+            let p = &self.people.list[c.witness];
+            p.down.is_none() && !p.gone && p.pos.distance(at) < 30.0
+        }) {
+            c.heat += HEAT_CALLED_IN;
+            return;
+        }
+        let witness = (0..self.people.list.len())
+            .filter(|&i| {
+                let p = &self.people.list[i];
+                i != victim && p.role != Role::Cop && p.down.is_none() && !p.gone && sees(p, 30.0)
+            })
+            .min_by(|&a, &b| self.people.list[a].pos.distance(at).total_cmp(&self.people.list[b].pos.distance(at)));
+        match witness {
+            Some(w) => {
+                let line = LINES_CALL[(self.time * 13.0) as usize % LINES_CALL.len()];
+                self.people.say(w, line, CALL_SECS);
+                self.people.list[w].mode = Mode::Stare;
+                self.people.list[w].mode_t = CALL_SECS;
+                self.calls.push(Call { witness: w, t: CALL_SECS, heat: HEAT_CALLED_IN });
+            }
+            None => self.run.add_heat(HEAT_UNSEEN),
+        }
+    }
+
+    /// Calls in progress: they land after a few seconds unless the caller is knocked down first.
+    fn update_calls(&mut self) {
+        let mut landed = 0.0;
+        let mut dropped = Vec::new();
+        for c in &mut self.calls {
+            c.t -= DT;
+            let p = &self.people.list[c.witness];
+            if p.down.is_some() || p.gone {
+                dropped.push(p.pos);
+                c.t = -1.0;
+                c.heat = 0.0;
+            } else if c.t <= 0.0 {
+                landed += c.heat;
+            }
+        }
+        self.calls.retain(|c| c.t > 0.0);
+        for at in dropped {
+            self.run.chaos(80, "CALL DROPPED", Some(at));
+        }
+        if landed > 0.0 {
+            self.run.add_heat(landed);
+            self.run.toast("Someone called it in", "The police are on their way.", 0x7fb2ff);
+        }
+    }
+
     fn shake(&mut self, at: Vec3, amount: f32) {
         let d = at.distance(self.player.pos);
         self.trauma = (self.trauma + amount / (1.0 + d / 15.0)).min(1.0);
@@ -637,14 +724,14 @@ impl App {
         let pevs = std::mem::take(&mut self.people.events);
         for e in pevs {
             match e {
-                crate::people::PEv::Knocked { role, pos, prop, speed, .. } => {
+                crate::people::PEv::Knocked { who, role, pos, prop, speed, .. } => {
                     let cop = role == Role::Cop;
                     if cop {
                         self.run.chaos(320, "COP DOWN", Some(pos));
                         self.run.add_heat(0.9);
                     } else {
                         self.run.chaos(150 + (speed * 8.0) as u32, "KNOCKDOWN", Some(pos));
-                        self.run.add_heat(0.3);
+                        self.report(who, pos);
                     }
                     self.run.knocked(now, cop);
                     if let Some(pi) = prop {

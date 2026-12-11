@@ -54,20 +54,32 @@ over.
 ## Round 2: fixes from round 1's review
 
 ### Heat, cops and consequences
-- [ ] Witnesses phone it in: a knockdown seen by a bystander adds heat after a short call; heat under one star
-      cools slowly, so a few knockdowns bring the first cop
-- [ ] Prove the chase: a scenario where heat brings cops who path to the player (A*) and bust them if they stand still
+- [x] Witnesses phone it in: a knockdown seen by a bystander adds heat after a short call; heat under one star
+      cools slowly, so a few knockdowns bring the first cop. *3 knockdowns → 2 calls in progress → heat 1.20
+      (1 star) 4 s later. Knocking the caller down drops the call.*
+- [x] Prove the chase: a scenario where heat brings cops who path to the player (A*) and bust them if they stand still.
+      *First cop 64.5 m out, closest approach 1.05 m, bust at 18.75 s, clock 200 → 173.2 (−10 s fine + drain).*
 - [ ] The drone launches against a flier at 2+ stars and the landing ambush waits below
 
 ### Destruction
-- [ ] One propane tank blows out the nearest walls of a small house (about a third to two-thirds of it), not all of it
+- [x] One propane tank blows out the nearest walls of a small house (about a third to two-thirds of it), not all of it.
+      *Walls behind other walls now get a quarter of the blast. A tank 1.5 m outside: near wall 22 → 0, far wall
+      24 → 23 from the blast itself; 44 of 88 panels still up 3 s later after the roof comes down.*
+- [x] Found while doing that: rubble spawned overlapping a wall corner, and a panel starting to fall from between its
+      neighbours, were scored as heavy hits (the solver pushing them apart). Hits are now capped at the kinetic
+      energy the bodies actually had going into the step (½·μ·v²). Things that break a panel carry on through the
+      hole with the energy left. *30 kg armchair: 88 → 81 panels (a real hole), sprinting into it: 88 → 88.*
 
 ### Interface
 - [ ] Tutorial: each step moves on when done or after a while; it can't sit on "double jump" for a whole run
 - [ ] Feats screen fits all 20 (two columns when wide, scrolls on phones)
 - [ ] Title text readable over a bright sky; the outfit screen shows the character
 - [ ] Menu selection: a button that changes screens no longer leaves the new screen's cursor on the wrong item
-- [ ] Phones: the interface is drawn at the right size (it came out about twice too big and cropped)
+- [x] Phones: the interface is drawn at the right size (it came out about twice too big and cropped). *The canvas
+      is measured every frame: 390×844 CSS at 2× → a 780×1688 surface, warning screen fits (screenshot).*
+- [x] The fps readout smoothed per frame, so a 3 fps machine read 30+. It's now smoothed over half a second of real
+      time. (Headless software rendering here runs about 3 real frames a second; below 15 fps the game slows down
+      rather than skipping time.)
 
 ### Camera, sound and platforms
 - [ ] Measure the third-person camera: never inside a wall over a whole bot run

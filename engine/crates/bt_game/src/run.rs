@@ -24,6 +24,9 @@ pub const LACED: f32 = 0.08;
 pub const LACED_FOLD: f32 = 10.0;
 pub const BANK_IN: f32 = 0.10;
 pub const BANK_OUT: u32 = 250;
+/// Heat lost per second unseen: from one star up, and below one star (reports on file).
+pub const HEAT_FADE: f32 = 0.16;
+pub const HEAT_FADE_LOW: f32 = 0.04;
 pub const LIVE_STASHES: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,7 +647,9 @@ impl Run {
         }
         if self.unseen > 6.0 && !held_heat && self.heat > 0.0 {
             let before = self.stars();
-            self.heat = (self.heat - 0.16 * dt).max(0.0);
+            // a report on file fades slowly; a search that has lost you gives up faster
+            let rate = if self.heat < 1.0 { HEAT_FADE_LOW } else { HEAT_FADE };
+            self.heat = (self.heat - rate * dt).max(0.0);
             if self.stars() < before {
                 self.stats.stars_lost += 1;
                 if self.heat_peak >= 3.0 && self.heat < self.heat_peak - 3.0 {

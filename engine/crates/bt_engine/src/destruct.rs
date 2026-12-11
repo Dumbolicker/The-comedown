@@ -31,6 +31,9 @@ pub const STEEL: Material = Material { name: "steel", density: 7800.0, strength:
 /// Poured concrete (the gas canopy's pillars).
 pub const CONCRETE: Material = Material { name: "concrete", density: 2400.0, strength: 5000.0, chunk: 0.4, burns: false };
 
+/// The share of a blast that reaches a panel with something solid between it and the explosion.
+pub const SHIELD: f32 = 0.25;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
     Standing,
@@ -170,10 +173,14 @@ impl Wall {
                 if !b.is_dynamic() {
                     continue;
                 }
-                let m = b.mass().max(0.1);
-                let dir = b.linvel().normalize_or_zero();
-                let energy = imp.impulse * imp.impulse / (2.0 * m);
-                report.merge(self.damage(physics, i, energy, dir));
+                let dir = physics.pre_velocity(body).normalize_or_zero();
+                let energy = physics.hit_energy(body, physics.body_of(mine), imp.impulse);
+                let need = (self.panels[i].strength - self.panels[i].damage).max(0.0);
+                let r = self.damage(physics, i, energy, dir);
+                if !r.broken.is_empty() {
+                    physics.punch_through(body, need.min(energy));
+                }
+                report.merge(r);
             }
         }
         report.merge(self.settle(physics, !report.broken.is_empty()));
@@ -197,16 +204,47 @@ impl Wall {
     /// An explosion at `center` delivering `energy` joules at 1 m, falling off with the square of distance. Panels it
     /// breaks fly away from the blast; then unsupported panels fall.
     pub fn blast(&mut self, physics: &mut Physics, center: Vec3, energy: f32) -> Report {
+        let energies = self.blast_energies(physics, center, energy);
+        self.apply_blast(physics, center, &energies)
+    }
+
+    /// The energy an explosion delivers to each standing panel: falling off with the square of the distance, and
+    /// cut to `SHIELD` of that behind anything solid and fixed in the way (the near wall takes the blast and the far
+    /// one is sheltered). Compute this for every wall of a building before applying any of it, so a wall that
+    /// breaks first doesn't unshield the ones behind it.
+    pub fn blast_energies(&self, physics: &Physics, center: Vec3, energy: f32) -> Vec<f32> {
+        self.panels
+            .iter()
+            .map(|p| {
+                if p.state != State::Standing {
+                    return 0.0;
+                }
+                let d = p.center - center;
+                let dist = d.length();
+                let mut e = energy / (dist * dist).max(1.0);
+                if e >= 1.0 && dist > 0.3 {
+                    let ray = Ray::new(center, d / dist);
+                    if let Some((c, toi)) = physics.world.cast_ray(&ray, dist, true, QueryFilter::only_fixed())
+                        && c != p.collider
+                        && toi < dist - 0.3
+                    {
+                        e *= SHIELD;
+                    }
+                }
+                e
+            })
+            .collect()
+    }
+
+    /// Applies energies from `blast_energies`.
+    pub fn apply_blast(&mut self, physics: &mut Physics, center: Vec3, energies: &[f32]) -> Report {
         let mut r = Report::default();
         for i in 0..self.panels.len() {
-            if self.panels[i].state != State::Standing {
+            let e = energies.get(i).copied().unwrap_or(0.0);
+            if self.panels[i].state != State::Standing || e < 1.0 {
                 continue;
             }
             let d = self.panels[i].center - center;
-            let e = energy / d.length_squared().max(1.0);
-            if e < 1.0 {
-                continue;
-            }
             r.merge(self.damage(physics, i, e, d.normalize_or_zero() * 3.0));
         }
         let any = !r.broken.is_empty();

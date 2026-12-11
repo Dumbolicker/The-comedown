@@ -27,6 +27,9 @@ pub fn groups(member: Group, filter: Group) -> InteractionGroups {
 /// Rubble kept at once; the oldest pieces go first.
 /// How strong a condemned structure's panels are next to sound ones.
 pub const CONDEMNED_STRENGTH: f32 = 0.2;
+/// Blast energy on walls at 1 m from a power-1 explosion (a small propane tank), joules; it falls off with the square
+/// of the distance.
+pub const BLAST_J: f32 = 9_000.0;
 pub const DEBRIS_CAP: usize = 260;
 /// Particles kept at once.
 pub const PARTICLE_CAP: usize = 700;
@@ -509,14 +512,16 @@ impl World {
                         if !b.is_dynamic() {
                             continue;
                         }
-                        let m = b.mass().max(0.1);
-                        let dir = b.linvel().normalize_or_zero();
-                        let energy = imp.impulse * imp.impulse / (2.0 * m);
+                        let dir = self.physics.pre_velocity(ob).normalize_or_zero();
+                        let energy = self.physics.hit_energy(ob, self.physics.body_of(mine), imp.impulse);
                         let w = &mut self.structures[si].walls[wi].wall;
                         if let Some(pi) = w.panel_of(mine) {
+                            let need = (w.panels[pi].strength - w.panels[pi].damage).max(0.0);
                             let r = w.damage(&mut self.physics, pi, energy, dir);
                             if !r.broken.is_empty() {
                                 broke.push((si, wi));
+                                // it goes through the hole it made, slowed by what breaking it cost
+                                self.physics.punch_through(ob, need.min(energy));
                             }
                             self.absorb(si, wi, r);
                         }
@@ -527,8 +532,10 @@ impl World {
                             continue;
                         }
                         let m = self.physics.mass(p.body).max(0.1);
-                        let dv = imp.impulse / m;
-                        let energy = imp.impulse * imp.impulse / (2.0 * m);
+                        let energy = self.physics.hit_energy(p.body, other_body, imp.impulse);
+                        // how sharply it was stopped (a tank's valve snaps past 7.5 m/s); a real bounce changes speed
+                        // by at most twice the closing speed, so the solver separating overlaps doesn't count
+                        let dv = (imp.impulse / m).min(2.0 * self.physics.closing_speed(p.body, other_body));
                         let pos = self.physics.pose(p.body).0;
                         let kind = p.kind;
                         let explosive = self.defs[p.def].explosive;
@@ -984,8 +991,10 @@ impl World {
             if self.structures[si].center.distance(pos) > radius + 14.0 {
                 continue;
             }
-            for wi in 0..self.structures[si].walls.len() {
-                let r = self.structures[si].walls[wi].wall.blast(&mut self.physics, pos, 9_000.0 * power);
+            // every wall's share is worked out before any of it lands, so the near wall shelters the far one
+            let shares: Vec<Vec<f32>> = self.structures[si].walls.iter().map(|w| w.wall.blast_energies(&self.physics, pos, BLAST_J * power)).collect();
+            for (wi, share) in shares.iter().enumerate() {
+                let r = self.structures[si].walls[wi].wall.apply_blast(&mut self.physics, pos, share);
                 self.absorb(si, wi, r);
             }
         }
@@ -1273,6 +1282,47 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tank_outside_blows_in_the_near_wall_and_spares_the_far_one() {
+        let mut w = World::new(3);
+        let si = w.structures.iter().position(|s| s.condemned && s.kind == StructKind::House).unwrap();
+        let center = w.structures[si].center;
+        let mid = |wall: &Wall| wall.panels.iter().map(|p| p.center).sum::<Vec3>() / wall.panels.len().max(1) as f32;
+        let near_mid = mid(&w.structures[si].walls[0].wall);
+        let (_, rot) = w.physics.pose(w.structures[si].walls[0].wall.panels[0].body);
+        let mut out = rot * Vec3::Z;
+        if out.dot(near_mid - center) < 0.0 {
+            out = -out;
+        }
+        let at = Vec3::new(near_mid.x, 0.6, near_mid.z) + out * 1.5;
+        let before: Vec<usize> = w.structures[si].walls.iter().map(|x| x.wall.standing()).collect();
+        let dist: Vec<f32> = w.structures[si].walls.iter().map(|x| mid(&x.wall).distance(at)).collect();
+        w.explode(at, 1.0);
+        // what the blast itself did, before anything falls
+        let blast: Vec<usize> = w.structures[si].walls.iter().map(|x| x.wall.standing()).collect();
+        for _ in 0..180 {
+            w.begin_tick();
+            w.step(1.0, &[]);
+        }
+        let after: Vec<usize> = w.structures[si].walls.iter().map(|x| x.wall.standing()).collect();
+        let far = (0..dist.len()).max_by(|&a, &b| dist[a].total_cmp(&dist[b])).unwrap();
+        for k in 0..before.len() {
+            println!("wall {k} ({:.1} m from the tank): {} standing, {} after the blast, {} after 3 s", dist[k], before[k], blast[k], after[k]);
+        }
+        let total = |v: &Vec<usize>| v.iter().sum::<usize>();
+        println!(
+            "one tank 1.5 m outside {}: {} -> {} (blast) -> {} panels (3 s later), collapsed {}",
+            w.structures[si].name,
+            total(&before),
+            total(&blast),
+            total(&after),
+            w.structures[si].collapsed
+        );
+        let lost = |v: &Vec<usize>, k: usize| 1.0 - v[k] as f32 / before[k].max(1) as f32;
+        assert!(lost(&blast, 0) >= 0.5, "the near wall should be blown in ({:.0}% lost)", lost(&blast, 0) * 100.0);
+        assert!(lost(&blast, far) <= 0.2, "the blast shouldn't reach through to the far wall ({:.0}% lost)", lost(&blast, far) * 100.0);
+    }
 
     #[test]
     fn town_world_builds_settles_and_breaks() {

@@ -238,6 +238,19 @@ impl Shell {
                 None => {}
             }
         }
+        // the browser: measure the canvas each frame (CSS size times the pixel ratio); resize events can report
+        // CSS pixels or arrive before the renderer exists
+        #[cfg(target_arch = "wasm32")]
+        if let Some(win) = &self.window {
+            use winit::platform::web::WindowExtWebSys;
+            if let Some(c) = win.canvas() {
+                let ratio = web_sys::window().map(|w| w.device_pixel_ratio()).unwrap_or(1.0).clamp(1.0, 4.0);
+                let pw = (c.client_width() as f64 * ratio).round().max(1.0) as u32;
+                let ph = (c.client_height() as f64 * ratio).round().max(1.0) as u32;
+                self.size = (pw, ph);
+                self.dpr = ratio as f32;
+            }
+        }
         let now = bt_engine::clock::now();
         let dt = (now - self.last).clamp(0.0, 0.25) as f32;
         self.last = now;

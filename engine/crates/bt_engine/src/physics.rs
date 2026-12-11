@@ -1,5 +1,6 @@
 //! Physics: a thin layer over Rapier that steps at a fixed 60 Hz and reports how hard things hit each other.
 
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
 
 use rapier3d::prelude::*;
@@ -29,6 +30,8 @@ pub struct Physics {
     accumulator: f32,
     /// Contacts reported during the most recent step (only colliders that ask for force events).
     pub impacts: Vec<Impact>,
+    /// Every awake body's velocity going into the most recent step: what it hit things with.
+    pre_vel: HashMap<RigidBodyHandle, Vec3>,
     /// Simulated time so far, in seconds.
     pub time: f32,
 }
@@ -54,6 +57,7 @@ impl Physics {
             forces,
             accumulator: 0.0,
             impacts: Vec::new(),
+            pre_vel: HashMap::new(),
             time: 0.0,
         }
     }
@@ -66,6 +70,13 @@ impl Physics {
     /// Runs one step of `dt` seconds (slow motion uses a shorter step, so motion stays smooth).
     pub fn step_dt(&mut self, dt: f32) {
         self.world.integration_parameters.dt = dt.clamp(1.0e-4, 1.0 / 30.0);
+        self.pre_vel.clear();
+        for h in self.world.islands.active_bodies() {
+            let b = &self.world.bodies[h];
+            if !b.is_fixed() {
+                self.pre_vel.insert(h, b.linvel());
+            }
+        }
         self.world.step_with_events(&(), &self.events);
         self.time += dt;
         self.impacts.clear();
@@ -179,6 +190,53 @@ impl Physics {
 
     pub fn set_velocity(&mut self, body: RigidBodyHandle, v: Vec3) {
         self.world.bodies[body].set_linvel(v, true);
+    }
+
+    /// How hard a contact from the last step was, in joules: the impulse's work on `body` (J²/2m), capped at the
+    /// kinetic energy the two bodies could actually spend on each other going into the step (½·μ·v², μ being the
+    /// reduced mass and v the closing speed; all of `body`'s own energy when `other` is fixed or absent). The cap is
+    /// what keeps the solver pushing apart things that start out overlapping (rubble spawned at a wall corner, a panel
+    /// that starts to fall from between its neighbours) from counting as a hard hit: big impulse, no real speed.
+    pub fn hit_energy(&self, body: RigidBodyHandle, other: Option<RigidBodyHandle>, impulse: f32) -> f32 {
+        let Some(b) = self.world.bodies.get(body) else {
+            return 0.0;
+        };
+        let m = b.mass().max(0.1);
+        let mu = match other.and_then(|o| self.world.bodies.get(o)) {
+            Some(ob) if ob.is_dynamic() => {
+                let mo = ob.mass().max(0.1);
+                m * mo / (m + mo)
+            }
+            _ => m,
+        };
+        let v = self.closing_speed(body, other);
+        (impulse * impulse / (2.0 * m)).min(0.5 * mu * v * v)
+    }
+
+    /// How fast `body` and `other` were closing on each other going into the last step, in m/s (`body`'s own speed
+    /// when `other` is fixed or absent). An upper bound: it ignores the contact's direction.
+    pub fn closing_speed(&self, body: RigidBodyHandle, other: Option<RigidBodyHandle>) -> f32 {
+        (self.pre_velocity(body) - other.map(|o| self.pre_velocity(o)).unwrap_or(Vec3::ZERO)).length()
+    }
+
+    /// A body's velocity going into the last step (zero for one that was asleep or fixed).
+    pub fn pre_velocity(&self, body: RigidBodyHandle) -> Vec3 {
+        self.pre_vel.get(&body).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    /// After `body` broke through something that took `spent` joules to break, it carries on the way it was going
+    /// with what energy it has left, instead of bouncing off a thing that's no longer there.
+    pub fn punch_through(&mut self, body: RigidBodyHandle, spent: f32) {
+        let v = self.pre_velocity(body);
+        let Some(b) = self.world.bodies.get_mut(body) else { return };
+        if !b.is_dynamic() {
+            return;
+        }
+        let ke = 0.5 * b.mass() * v.length_squared();
+        if ke <= spent {
+            return;
+        }
+        b.set_linvel(v * (1.0 - spent / ke).sqrt(), true);
     }
 
     /// The body a collider is attached to, if any.

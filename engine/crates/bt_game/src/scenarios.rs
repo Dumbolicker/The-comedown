@@ -204,6 +204,91 @@ fn jump_double_jump_and_the_flight_ceiling() {
     assert_eq!(a.screen, Screen::Play);
 }
 
+/// Tackles the `n`th standing walker from behind; returns whether it knocked them down.
+fn tackle_walker(a: &mut App, n: usize) -> bool {
+    let Some((i, pos, yaw)) =
+        a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).map(|(i, p)| (i, p.pos, p.yaw)).nth(n)
+    else {
+        return false;
+    };
+    let back = pos - Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 2.4;
+    place(a, back, yaw_to(back, pos));
+    a.player.look_yaw = yaw_to(a.player.pos, a.people.list[i].pos);
+    frames(a, 40, &["KeyW"], &["Mouse0"]);
+    a.people.list[i].down.is_some()
+}
+
+#[test]
+fn witnesses_phone_in_knockdowns_and_the_heat_lands() {
+    let mut a = app(17);
+    let mut downs = 0;
+    let mut n = 0;
+    while downs < 3 && n < 10 {
+        if tackle_walker(&mut a, n) {
+            downs += 1;
+        }
+        n += 1;
+        frames(&mut a, 20, &[], &[]);
+    }
+    let calls = a.calls.len();
+    frames(&mut a, 240, &[], &[]);
+    println!("{downs} knockdowns; {calls} calls in progress right after; heat {:.2} ({} stars) 4 s later", a.run.heat, a.run.stars());
+    assert_eq!(downs, 3);
+    assert!(a.run.stars() >= 1, "three witnessed knockdowns should bring a star (heat {:.2})", a.run.heat);
+}
+
+#[test]
+fn cops_find_a_path_to_you_and_bust_you() {
+    let mut a = app(19);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    a.run.heat = 2.5;
+    let clock = a.run.clock;
+    let mut first_cop = None;
+    let mut bust = None;
+    let mut closest = f32::MAX;
+    for f in 0..3600 {
+        frames(&mut a, 1, &[], &[]);
+        a.run.heat = a.run.heat.max(2.5);
+        let me = a.player.pos;
+        let cops: Vec<Vec3> = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone).map(|p| p.pos).collect();
+        if first_cop.is_none() && !cops.is_empty() {
+            first_cop = Some((f as f32 / 60.0, cops[0].distance(me)));
+        }
+        for c in &cops {
+            closest = closest.min(Vec3::new(c.x - me.x, 0.0, c.z - me.z).length());
+        }
+        if a.run.stats.busts > 0 {
+            bust = Some(f as f32 / 60.0);
+            break;
+        }
+    }
+    println!("first cop after {:?} (s, m away); closest {closest:.2} m; bust after {bust:?} s; clock {clock:.1} -> {:.1}", first_cop, a.run.clock);
+    assert!(first_cop.is_some(), "2 stars should bring cops");
+    assert!(bust.is_some_and(|t| t < 45.0), "cops should reach a player standing still and bust them (bust {bust:?})");
+}
+
+#[test]
+fn the_drone_goes_up_against_a_flier() {
+    let mut a = app(23);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    a.run.heat = 2.5;
+    frames(&mut a, 1, &[], &["Space"]);
+    let mut up = None;
+    for f in 0..900 {
+        frames(&mut a, 1, &["Space"], &[]);
+        a.run.heat = a.run.heat.max(2.5);
+        if a.people.drone.active && up.is_none() {
+            up = Some((f as f32 / 60.0, a.player.pos.y));
+        }
+    }
+    println!("drone up after {up:?} (s, player height); drone at {:?}", a.people.drone.pos);
+    assert!(up.is_some(), "a flier at 2 stars should bring the drone");
+}
+
 #[test]
 #[ignore]
 fn debug_tackle() {
