@@ -572,7 +572,8 @@ mod tests {
         raw.press("KeyW");
         raw.press("KeyD");
         let c = controls(&raw, &b, &TouchPad::default(), 1.0, false, 1.0 / 60.0);
-        assert!((c.mv.0 - 0.7071).abs() < 1e-3 && (c.mv.1 - 0.7071).abs() < 1e-3, "{:?}", c.mv);
+        let diag = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((c.mv.0 - diag).abs() < 1e-3 && (c.mv.1 - diag).abs() < 1e-3, "{:?}", c.mv);
         let mut raw =
             RawInput { pad: Pad { connected: true, ly: -1.0, held: pad::A, pressed: pad::A | pad::START, ..Default::default() }, ..Default::default() };
         let c = controls(&raw, &b, &TouchPad::default(), 1.0, false, 1.0 / 60.0);

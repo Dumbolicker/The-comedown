@@ -368,7 +368,7 @@ impl ApplicationHandler for Shell {
         let window = match el.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
-                log(&format!("Couldn't open a window: {e}"));
+                fatal(&format!("Couldn't open a window: {e}"));
                 el.exit();
                 return;
             }
@@ -385,7 +385,8 @@ impl ApplicationHandler for Shell {
         let surface = match instance.create_surface(window.clone()) {
             Ok(s) => s,
             Err(e) => {
-                log(&format!("Couldn't draw to the window: {e}"));
+                // on the web this is where a browser without WebGL2 stops
+                fatal(&format!("This browser can't run the game's graphics: {e}"));
                 el.exit();
                 return;
             }
@@ -651,12 +652,24 @@ fn publish_state(app: &App, size: (u32, u32), dpr: f32, surface: Option<(u32, u3
     web::publish(app, size, dpr, surface);
 }
 
+/// A failure the player has to see: on the web it takes the place of the loading screen, on the desktop it is logged.
+fn fatal(msg: &str) {
+    #[cfg(target_arch = "wasm32")]
+    show_error(msg);
+    #[cfg(not(target_arch = "wasm32"))]
+    log(msg);
+}
+
 #[cfg(target_arch = "wasm32")]
 fn show_error(msg: &str) {
     log(msg);
-    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("bt-error")) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
+    if let Some(loading) = doc.get_element_by_id("bt-loading") {
+        loading.remove();
+    }
+    if let Some(el) = doc.get_element_by_id("bt-error") {
         el.set_text_content(Some(msg));
-        let _ = el.set_attribute("style", "display:block");
+        let _ = el.set_attribute("style", "display:flex");
     }
 }
 

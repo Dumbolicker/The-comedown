@@ -18,7 +18,8 @@ bash web/build.sh && python3 -m http.server -d web 8765   # browser: open http:/
 ```
 
 On Linux without a GPU, install Mesa's software Vulkan driver first (`apt install mesa-vulkan-drivers`). The web build
-needs `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.130 and binaryen 116 or newer.
+needs `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.130 and binaryen 116 or newer. The page shows
+the download's progress; a browser with WebGL2 turned off gets a message saying so, without downloading the game.
 
 | Action | Keys (rebindable in Settings) | Gamepad | Touch |
 | --- | --- | --- | --- |
@@ -89,7 +90,8 @@ knockdowns), `--touch` and `--hud` (staged interface shots), `--boom` (a propane
 
 ```bash
 cargo test --release --workspace
-cargo clippy --workspace --release   # no warnings
+cargo clippy --workspace --release --all-targets -- -D warnings                              # desktop, tests included
+cargo clippy -p bt_game --release --target wasm32-unknown-unknown --all-targets -- -D warnings  # the web build
 ```
 
 ## Dependencies

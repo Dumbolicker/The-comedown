@@ -3,28 +3,41 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
-<title>Borrowed Time (own engine)</title>
+<title>Borrowed Time Rust build</title>
 <meta name="description" content="Borrowed Time on its own Rust engine: a physics-sandbox satire for adults (18+). Every substance in it is made up.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="A playable web build of Borrowed Time, a physics-sandbox satire for adults (18+), running on its own Rust engine (wgpu, Rapier physics, WebAssembly). Cause chaos around a small town to keep the clock alive while the heat rises. Every substance in it is made up. Plays with mouse and keyboard, a gamepad or touch.">
 <meta name="theme-color" content="#101218">
 <style>
-  :root { color-scheme: dark; }
-  html, body { margin: 0; height: 100%; background: #101218; overflow: hidden; overscroll-behavior: none; }
+  /* one fixed palette: the game draws its own dark world, so the page matches it in both themes */
+  :root { color-scheme: dark; --bg: #101218; --title: #ffd34d; --text: #c9ced6; --error: #ffb0b0; --track: #2a2f3a; }
+  html, body { margin: 0; height: 100%; background: var(--bg); overflow: hidden; overscroll-behavior: none; }
   #bt-canvas { display: block; width: 100vw !important; height: 100vh !important; height: 100dvh !important; outline: none; touch-action: none; -webkit-user-select: none; user-select: none; }
-  #bt-loading, #bt-error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center;
-    font: 600 18px/1.4 system-ui, sans-serif; color: #ffd34d; background: #101218; }
-  #bt-error { display: none; color: #ffb0b0; }
-  #bt-loading small { display: block; margin-top: 8px; font-weight: 400; font-size: 13px; color: #c9ced6; }
+  #bt-loading, #bt-error { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px 16px; text-align: center;
+    font: 700 20px/1.4 "DejaVu Sans", system-ui, sans-serif; letter-spacing: 0.04em; color: var(--title); background: var(--bg); }
+  #bt-error { display: none; padding-inline: max(16px, calc(50vw - 320px)); font-size: 16px; font-weight: 600; letter-spacing: 0; color: var(--error); text-wrap: balance; }
+  #bt-loading small { display: block; max-width: 34ch; margin: 8px auto 0; font-size: 13px; font-weight: 400; letter-spacing: 0; color: var(--text); text-wrap: balance; }
+  #bt-bar { width: min(240px, 70vw); height: 4px; margin: 16px auto 0; border-radius: 2px; background: var(--track); overflow: hidden; }
+  #bt-bar i { display: block; width: 0; height: 100%; background: var(--title); transition: width 120ms linear; }
+  #bt-bar.unknown i { width: 30%; animation: bt-sweep 1.1s ease-in-out infinite alternate; }
+  @keyframes bt-sweep { from { transform: translateX(-20%); } to { transform: translateX(260%); } }
+  @media (prefers-reduced-motion: reduce) { #bt-bar.unknown i { animation: none; width: 100%; opacity: 0.5; } }
+  #bt-status { min-height: 1.4em; margin-top: 8px; font-size: 12px; font-weight: 400; letter-spacing: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 <canvas id="bt-canvas" tabindex="0"></canvas>
-<div id="bt-loading"><div>BORROWED TIME<small>Loading… Satire for adults (18+). Every substance in it is made up.</small></div></div>
+<div id="bt-loading"><div>BORROWED TIME<small>Satire for adults (18+). Every substance in it is made up.</small>
+  <div id="bt-bar" role="progressbar" aria-label="Loading the game" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+  <div id="bt-status">Loading…</div></div></div>
 <div id="bt-error" role="alert"></div>
 <noscript>Borrowed Time needs JavaScript and WebGL2.</noscript>
 <script type="module">
   import init, { bt_state } from "./pkg/bt_game.js";
   const canvas = document.getElementById("bt-canvas");
   const loading = document.getElementById("bt-loading");
+  const bar = document.getElementById("bt-bar");
+  const status = document.getElementById("bt-status");
   const err = document.getElementById("bt-error");
   window.bt_state = () => { try { return JSON.parse(bt_state() || "{}"); } catch { return {}; } };
   // a sandboxed frame refuses the pointer lock by throwing (or with a rejected promise); turn that into the standard
@@ -43,15 +56,65 @@
   }
   canvas.addEventListener("pointerdown", () => canvas.focus());
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
-  try {
-    await init();
-    canvas.focus();
-    const ready = () => { if (bt_state()) { loading.remove(); } else { requestAnimationFrame(ready); } };
-    ready();
-  } catch (e) {
-    loading.remove();
-    err.textContent = "Couldn't start the game: " + e;
-    err.style.display = "flex";
+
+  // fetch the game ourselves so the loading screen can count the download, and still hand the browser a stream so it
+  // compiles while the bytes arrive
+  const mb = (n) => (n / 1048576).toFixed(1);
+  async function gameModule() {
+    const res = await fetch("./pkg/bt_game_bg.wasm");
+    if (!res.ok) throw new Error(`the game file answered ${res.status}`);
+    if (!res.body || typeof res.body.tee !== "function") return res;
+    // a compressed reply states the compressed length, which can't be compared with the bytes we count
+    const coded = (res.headers.get("content-encoding") || "identity") !== "identity";
+    const total = coded ? 0 : Number(res.headers.get("content-length")) || 0;
+    if (!total) bar.classList.add("unknown");
+    const [count, feed] = res.body.tee();
+    (async () => {
+      const reader = count.getReader();
+      let got = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          got += value.length;
+          if (total) {
+            const pct = Math.min(100, Math.round((got / total) * 100));
+            bar.firstElementChild.style.width = pct + "%";
+            bar.setAttribute("aria-valuenow", pct);
+            status.textContent = `Loading ${mb(got)} of ${mb(total)} MB`;
+          } else {
+            status.textContent = `Loading ${mb(got)} MB`;
+          }
+        }
+        bar.classList.remove("unknown");
+        bar.firstElementChild.style.width = "100%";
+        status.textContent = "Starting…";
+      } catch { /* the other branch reports the failure */ }
+    })();
+    return new Response(feed, { headers: { "content-type": "application/wasm" } });
+  }
+
+  const fail = (msg) => { loading.remove(); err.textContent = msg; err.style.display = "flex"; };
+  // the game draws with WebGL2: without it, say so now instead of downloading 5 MB that can't start
+  const webgl2 = (() => {
+    try {
+      const gl = document.createElement("canvas").getContext("webgl2");
+      gl?.getExtension("WEBGL_lose_context")?.loseContext();
+      return !!gl;
+    } catch { return false; }
+  })();
+  if (!webgl2) {
+    fail("Borrowed Time needs WebGL2, and this browser has it turned off or can't run it here. Turning on hardware acceleration in the browser's settings, or opening the game in another browser, usually fixes it.");
+  } else {
+    try {
+      await init({ module_or_path: await gameModule() });
+      canvas.focus();
+      // the game removes the loading screen itself when its graphics can't start, and shows why
+      const ready = () => { if (bt_state()) { loading.remove(); } else if (err.style.display !== "flex") { requestAnimationFrame(ready); } };
+      ready();
+    } catch (e) {
+      fail("Couldn't start the game: " + e + ". It needs a browser with WebAssembly and WebGL2.");
+    }
   }
 </script>
 </body>

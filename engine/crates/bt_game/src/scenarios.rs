@@ -296,8 +296,11 @@ fn the_drone_goes_up_against_a_flier() {
             up = Some((t, a.player.pos.y));
             from = a.people.drone.pos;
         }
-        if up.is_some() && reached.is_none() && a.people.drone.pos.distance(a.player.pos) < 8.0 {
-            reached = Some(t - up.unwrap().0);
+        if let Some((t_up, _)) = up
+            && reached.is_none()
+            && a.people.drone.pos.distance(a.player.pos) < 8.0
+        {
+            reached = Some(t - t_up);
             ambush = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::Ambush).count();
         }
     }
@@ -542,8 +545,10 @@ fn the_tutorial_resumes_in_the_next_run() {
 }
 
 /// A propane tank goes off by a building: the walker in the open goes down, the one behind the wall at the same distance
-/// stays up, and the player standing in the open is thrown.
+/// stays up, and the player standing in the open is thrown. (It finds the corner with the review bot's helper, which
+/// is desktop-only.)
 #[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn a_blast_knocks_down_the_exposed_and_spares_the_sheltered() {
     let mut a = app(41);
     let (blast, exposed, sheltered, spot) = crate::bot::blast_corner(&a.world).expect("a building corner with open ground round it");
