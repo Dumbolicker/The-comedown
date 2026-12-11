@@ -275,6 +275,8 @@ pub struct MenuNav {
     /// Held pointer (dragging a slider).
     pub dragging: bool,
     pub scroll: f32,
+    /// How far a finger dragged up or down this frame (logical pixels), for scrolling lists.
+    pub drag_y: f32,
 }
 
 /// The on-screen controls for touch screens.
@@ -288,6 +290,9 @@ pub struct TouchPad {
     look_delta: (f32, f32),
     tap: Option<(f32, f32)>,
     pub last_pos: Option<(f32, f32)>,
+    /// A finger down on a menu, and how far it dragged vertically this frame.
+    menu_touch: Option<(u64, (f32, f32))>,
+    pub menu_drag: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -346,6 +351,7 @@ impl TouchPad {
         self.pressed.clear();
         self.look_delta = (0.0, 0.0);
         self.tap = None;
+        self.menu_drag = 0.0;
         for t in touches {
             self.enabled = true;
             self.last_pos = Some(t.pos);
@@ -353,6 +359,7 @@ impl TouchPad {
                 TouchPhase::Start => {
                     if !in_play {
                         self.tap = Some(t.pos);
+                        self.menu_touch = Some((t.id, t.pos));
                         continue;
                     }
                     if let Some(b) = TouchButton::ALL.iter().copied().find(|b| {
@@ -368,6 +375,12 @@ impl TouchPad {
                     }
                 }
                 TouchPhase::Move => {
+                    if let Some((id, last)) = self.menu_touch
+                        && id == t.id
+                    {
+                        self.menu_drag += t.pos.1 - last.1;
+                        self.menu_touch = Some((id, t.pos));
+                    }
                     if let Some((id, o, _)) = self.stick {
                         if id == t.id {
                             self.stick = Some((id, o, t.pos));
@@ -382,6 +395,9 @@ impl TouchPad {
                     }
                 }
                 TouchPhase::End => {
+                    if self.menu_touch.is_some_and(|s| s.0 == t.id) {
+                        self.menu_touch = None;
+                    }
                     if self.stick.is_some_and(|s| s.0 == t.id) {
                         self.stick = None;
                     }
@@ -468,6 +484,7 @@ pub fn menu_nav(raw: &RawInput, touch: &TouchPad) -> MenuNav {
         pointer: raw.cursor.or(touch.last_pos),
         dragging: raw.held.contains("Mouse0"),
         scroll: raw.scroll,
+        drag_y: touch.menu_drag,
     }
 }
 

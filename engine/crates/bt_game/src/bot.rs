@@ -8,8 +8,11 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-use bt_engine::physics::{DT, Vec3};
+use bt_engine::audio::{Bus, Command, Synth, spatial};
+use bt_engine::destruct::State;
+use bt_engine::physics::{DT, Quat, Vec3};
 use bt_engine::render::Renderer;
+use rapier3d::prelude::{Ball, Pose, QueryFilter, Ray};
 
 use crate::game::{App, RenderSync, Screen};
 use crate::input::RawInput;
@@ -40,6 +43,7 @@ struct Brain {
     fly_t: f32,
     rng: u64,
     pitch_goal: f32,
+    throws: usize,
 }
 
 impl Brain {
@@ -58,6 +62,7 @@ impl Brain {
             fly_t: 0.0,
             rng: seed | 1,
             pitch_goal: -0.15,
+            throws: 0,
         }
     }
 
@@ -77,7 +82,16 @@ impl Brain {
             Goal::Stash(i) => app.run.stashes.get(i).map(|s| s.pos),
             Goal::Person(i) => app.people.list.get(i).filter(|p| !p.gone && p.down.is_none()).map(|p| p.pos),
             Goal::Prop(i) => app.world.props.get(i).filter(|p| !p.gone).map(|p| app.world.physics.pose(p.body).0),
-            Goal::Throw(s) => app.world.structures.get(s).map(|s| s.center),
+            // the nearest panel still standing low on that building's walls
+            Goal::Throw(s) => app.world.structures.get(s).and_then(|st| {
+                let me = app.player.pos;
+                st.walls
+                    .iter()
+                    .flat_map(|w| w.wall.panels.iter())
+                    .filter(|p| p.state == State::Standing && p.row <= 1)
+                    .map(|p| p.center)
+                    .min_by(|a, b| a.distance_squared(me).total_cmp(&b.distance_squared(me)))
+            }),
             Goal::Fly => None,
             Goal::Wander(p) => Some(p),
         }
@@ -116,9 +130,9 @@ impl Brain {
             return;
         }
         let r = self.rand();
-        if r < 0.08 {
+        if r < 0.05 {
             self.goal = Goal::Fly;
-            self.fly_t = 2.5 + self.rand() * 2.0;
+            self.fly_t = 4.0 + self.rand() * 5.0;
             return;
         }
         if r < 0.5 {
@@ -165,7 +179,9 @@ impl Brain {
         self.taps.clear();
         let me = app.player.pos;
         self.think_t -= dt;
-        if self.think_t <= 0.0 || self.target(app).is_none() && self.goal != Goal::Fly {
+        // a flight runs its course; anything else is reconsidered every 0.6 s or when its target goes away
+        let flying_on = self.goal == Goal::Fly && self.fly_t > 0.0;
+        if !flying_on && (self.think_t <= 0.0 || self.target(app).is_none() && self.goal != Goal::Fly) {
             self.think(app);
             self.think_t = 0.6;
         }
@@ -210,20 +226,34 @@ impl Brain {
                             }
                             want_move = false;
                         }
-                        Goal::Throw(_) if dist < 9.0 && app.player.held.is_some() => {
-                            self.pitch_goal = 0.05;
-                            self.taps.push("Mouse0");
-                            self.think_t = 0.3;
+                        Goal::Throw(_) if dist < 5.5 && app.player.held.is_some() => {
+                            // lob it at the panel: the low ballistic angle for the throw's speed, less the lift the
+                            // third-person throw adds (+0.22 on the aim)
                             want_move = false;
+                            let mass = app.player.held.map(|pi| app.world.physics.mass(app.world.props[pi].body)).unwrap_or(20.0).max(0.5);
+                            let v = (2.0 * crate::player::THROW_J / mass).sqrt().min(18.0);
+                            let (g, rise) = (9.81, t.y - (me.y + 1.3));
+                            let disc = v.powi(4) - g * (g * dist * dist + 2.0 * rise * v * v);
+                            let theta = if disc > 0.0 { ((v * v - disc.sqrt()) / (g * dist.max(0.5))).atan() } else { 0.7 };
+                            self.pitch_goal = theta - 0.22f32.atan();
+                            let yaw_err = crate::game::wrap_angle(d.x.atan2(d.z) - app.player.look_yaw).abs();
+                            if yaw_err < 0.06 && (self.pitch_goal - app.player.look_pitch).abs() < 0.06 {
+                                self.taps.push("Mouse0");
+                                self.throws += 1;
+                                self.think_t = 0.4;
+                            }
                         }
                         Goal::Stash(_) | Goal::Wander(_) if dist < 0.8 => {
                             self.think_t = 0.0;
                         }
                         _ => {}
                     }
-                    // jump over low things and gaps now and then
+                    // jump over low things and gaps now and then; holler now and then
                     if app.player.grounded && self.rand() < 0.004 {
                         self.taps.push("Space");
+                    }
+                    if self.rand() < 0.0015 {
+                        self.taps.push("KeyH");
                     }
                 }
                 if want_move {
@@ -263,7 +293,9 @@ impl Brain {
         }
         let pd = (self.pitch_goal - app.player.look_pitch).clamp(-0.05, 0.05);
         let dy = -pd / (0.0022 * app.settings.look_speed);
-        self.pitch_goal += (-0.15 - self.pitch_goal) * 0.02;
+        if !matches!(self.goal, Goal::Throw(_)) {
+            self.pitch_goal += (-0.15 - self.pitch_goal) * 0.02;
+        }
         self.emit(raw, dx, dy);
     }
 
@@ -349,11 +381,18 @@ pub fn main(args: &[String]) {
         frame(&mut app, &raw);
     }
     shoot(&app, "01_title", &mut renderer, &mut quality);
+    // a few feats earned, so the screen shows both kinds of row (taken back off before the run)
+    for f in crate::run::FEATS.iter().step_by(3) {
+        app.profile.feats.insert(f.name.to_string());
+    }
     for (s, name) in [(Screen::Feats, "02_feats"), (Screen::Outfit, "03_outfit"), (Screen::Dailies, "04_dailies")] {
         app.go(s);
-        frame(&mut app, &raw);
+        for _ in 0..20 {
+            frame(&mut app, &raw);
+        }
         shoot(&app, name, &mut renderer, &mut quality);
     }
+    app.profile.feats.clear();
     app.go(Screen::Title);
     app.new_run();
 
@@ -378,6 +417,19 @@ pub fn main(args: &[String]) {
     let mut stuck_t = 0.0f32;
     let mut max_alt = 0.0f32;
     let mut prev_stats = app.run.stats.clone();
+    let mut throws = 0usize;
+    // the camera: frames with the eye inside something solid, or with a wall between it and the player
+    let (mut play_frames, mut cam_inside, mut cam_blocked) = (0usize, 0usize, 0usize);
+    // the sound, rendered offline at 48 kHz exactly as the audio thread would
+    let mut synth = Synth::new(48_000.0);
+    let mut abuf = vec![0.0f32; 1600];
+    let (mut peak, mut clipped, mut samples) = (0.0f32, 0usize, 0usize);
+    let mut sec_sq = 0.0f64;
+    let mut rms_secs: Vec<f32> = Vec::new();
+    let mut played = [0usize; 4];
+    let (mut listener, mut right) = (Vec3::ZERO, Vec3::X);
+    let mut near_quiet = 0usize;
+    let mut near_total = 0usize;
 
     while t < secs {
         if app.screen == Screen::Results {
@@ -416,6 +468,72 @@ pub fn main(args: &[String]) {
         sec.sim_ms.push(ms);
         all_ms.push(ms);
         t += DT;
+        throws = brain.throws;
+
+        // sound: feed this frame's commands to the synth and render 1/60 s
+        for c in app.take_audio() {
+            match &c {
+                Command::Listener { pos, right: r } => {
+                    listener = *pos;
+                    right = *r;
+                }
+                Command::Play { bus, at, gain, .. } => {
+                    played[match bus {
+                        Bus::Music => 0,
+                        Bus::Sfx => 1,
+                        Bus::Ambience => 2,
+                        Bus::Ui => 3,
+                    }] += 1;
+                    if let Some(at) = at
+                        && at.distance(listener) < 20.0
+                    {
+                        near_total += 1;
+                        if spatial(listener, right, *at).0 * gain < 0.05 {
+                            near_quiet += 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            synth.handle(c);
+        }
+        synth.render(&mut abuf);
+        for v in &abuf {
+            peak = peak.max(v.abs());
+            if v.abs() > 1.0 {
+                clipped += 1;
+            }
+            sec_sq += (*v as f64) * (*v as f64);
+        }
+        samples += abuf.len();
+        if samples >= 96_000 {
+            rms_secs.push((sec_sq / samples as f64).sqrt() as f32);
+            sec_sq = 0.0;
+            samples = 0;
+        }
+
+        // camera: inside a solid, or a wall between it and the player's head
+        if app.screen == Screen::Play && !app.player.first_person {
+            play_frames += 1;
+            let eye = app.camera.eye;
+            let phys = &app.world.physics.world;
+            let inside = phys.intersect_shape(Pose::from_parts(eye, Quat::IDENTITY), &Ball::new(0.1), QueryFilter::only_fixed()).next().is_some();
+            let head = app.player.center(&app.world) + Vec3::Y * 0.6;
+            let to = eye - head;
+            let len = to.length();
+            let blocked = len > 0.3 && phys.cast_ray(&Ray::new(head, to / len), len - 0.15, true, QueryFilter::only_fixed()).is_some();
+            if inside {
+                cam_inside += 1;
+                if seen_events.insert("cam_inside") {
+                    pending_shots.push((t, "24_camera_inside".into()));
+                }
+            } else if blocked {
+                cam_blocked += 1;
+                if seen_events.insert("cam_blocked") {
+                    pending_shots.push((t, "25_camera_blocked".into()));
+                }
+            }
+        }
 
         if !menus_done && app.run.elapsed > 55.0 && app.screen == Screen::Play {
             menus_done = true;
@@ -554,7 +672,24 @@ pub fn main(args: &[String]) {
         let avg = shots.iter().map(|s| s.1).sum::<f32>() / shots.len() as f32;
         let _ = writeln!(report, "screenshots: {} (render+readback {:.0} ms each on this machine's software GPU)", shots.len(), avg);
     }
-    let _ = writeln!(report, "highest point reached: {max_alt:.1} m");
+    let _ = writeln!(report, "highest point reached: {max_alt:.1} m; aimed throws: {throws}");
+    let _ = writeln!(
+        report,
+        "camera (third person, {play_frames} frames): eye inside something solid {cam_inside} ({:.2}%), a wall between it and the player {cam_blocked} ({:.2}%)",
+        100.0 * cam_inside as f32 / play_frames.max(1) as f32,
+        100.0 * cam_blocked as f32 / play_frames.max(1) as f32
+    );
+    rms_secs.sort_by(|a, b| a.total_cmp(b));
+    let _ = writeln!(
+        report,
+        "sound (offline synth, 48 kHz): peak {peak:.3}, samples over 1.0: {clipped}; loudness per second (RMS) median {:.3}, max {:.3}; sounds played: music {}, sfx {}, ambience {}, ui {}; within 20 m but under 5% gain: {near_quiet} of {near_total}",
+        rms_secs.get(rms_secs.len() / 2).copied().unwrap_or(0.0),
+        rms_secs.last().copied().unwrap_or(0.0),
+        played[0],
+        played[1],
+        played[2],
+        played[3]
+    );
     for s in &run_summaries {
         let _ = writeln!(report, "{s}");
     }

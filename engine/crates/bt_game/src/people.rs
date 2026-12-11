@@ -735,9 +735,10 @@ impl People {
         true
     }
 
+    /// Sends the drone up from `from` (a cop on the ground); it flies to the target at up to 14 m/s.
     pub fn launch_drone(&mut self, from: Vec3) {
         if !self.drone.active && self.drone.crashed.is_none() {
-            self.drone = Drone { pos: from + Vec3::Y * 18.0, vel: Vec3::ZERO, active: true, crashed: None, t: 0.0 };
+            self.drone = Drone { pos: from, vel: Vec3::Y * 4.0, active: true, crashed: None, t: 0.0 };
         }
     }
 

@@ -209,14 +209,25 @@ fn title(m: &mut M, app: &mut App, w: f32, h: f32) {
     m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 70));
     let (x, cw) = center_col(w);
     let mut y = (h * 0.1).max(16.0);
-    m.ui.text_shadow(w * 0.5, y, if w < 600.0 { 44.0 } else { 64.0 }, YELLOW, "BORROWED TIME", Align::Center);
-    y += if w < 600.0 { 54.0 } else { 74.0 };
-    m.ui.text_shadow(w * 0.5, y, 16.0, Rgba::WHITE, "Your clock is always running. Chaos and stashes buy more.", Align::Center);
-    y += 34.0;
+    // everything fits the width: the name shrinks, the lines under it wrap
+    const NAME: &str = "BORROWED TIME";
+    const LINE: &str = "Your clock is always running. Chaos and stashes buy more.";
+    let tsize = m.ui.fit_size(if w < 600.0 { 44.0 } else { 64.0 }, w - 28.0, NAME);
+    let tw = m.ui.text_width(tsize, NAME);
     let p = &app.profile;
     let info = format!("Best {:.0} s · {} chaos · streak {} · chrome bank Ð{}", p.best_time, p.best_chaos, p.streak, p.chrome);
-    m.ui.text_shadow(w * 0.5, y, 14.0, Rgba(210, 214, 220, 255), &info, Align::Center);
-    y += 34.0;
+    let lw = (w - 32.0).min(cw.max(tw));
+    let line_h = m.ui.paragraph_height(16.0, lw, LINE);
+    let info_h = m.ui.paragraph_height(14.0, lw, &info);
+    // a dark plate behind the whole column, so the words read over a bright sky
+    let buttons = if app.web { 5.0 } else { 6.0 };
+    let block = tsize * 1.15 + line_h + info_h + 30.0 + buttons * 54.0;
+    let pw = (cw.max(tw) + 24.0).min(w - 8.0);
+    m.ui.rect((w - pw) * 0.5, y - 14.0, pw, block + 20.0, Rgba(8, 9, 12, 165));
+    m.ui.text_shadow(w * 0.5, y, tsize, YELLOW, NAME, Align::Center);
+    y += tsize * 1.15;
+    y += m.ui.paragraph(w * 0.5, y, 16.0, lw, Rgba::WHITE, LINE, Align::Center) + 12.0;
+    y += m.ui.paragraph(w * 0.5, y, 14.0, lw, Rgba(210, 214, 220, 255), &info, Align::Center) + 18.0;
     let bh = 46.0;
     let bw = cw.min(360.0);
     let bx = x + (cw - bw) * 0.5;
@@ -245,7 +256,9 @@ fn title(m: &mut M, app: &mut App, w: f32, h: f32) {
     if !app.web && m.button(bx, y, bw, bh, "QUIT") {
         app.requests.quit = true;
     }
-    m.ui.text(w * 0.5, h - 26.0, 12.0, Rgba(255, 255, 255, 150), "Satire for adults (18+). Every substance and effect is made up.", Align::Center);
+    const NOTE: &str = "Satire for adults (18+). Every substance and effect is made up.";
+    let nh = m.ui.paragraph_height(12.0, w - 24.0, NOTE);
+    m.ui.paragraph(w * 0.5, h - 12.0 - nh, 12.0, w - 24.0, Rgba(255, 255, 255, 150), NOTE, Align::Center);
 }
 
 fn pause(m: &mut M, app: &mut App, w: f32, h: f32) {
@@ -580,34 +593,76 @@ fn results(m: &mut M, app: &mut App, w: f32, h: f32) {
     }
 }
 
+/// `text` cut down with an ellipsis to fit `max_w` at `size`.
+fn fit(ui: &mut Ui, size: f32, max_w: f32, text: &str) -> String {
+    if ui.text_width(size, text) <= max_w {
+        return text.to_string();
+    }
+    let mut t: Vec<char> = text.chars().collect();
+    while !t.is_empty() {
+        t.pop();
+        let s: String = t.iter().collect::<String>() + "…";
+        if ui.text_width(size, &s) <= max_w {
+            return s;
+        }
+    }
+    String::new()
+}
+
 fn feats(m: &mut M, app: &mut App, w: f32, h: f32) {
-    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 180));
-    let (x, cw) = center_col(w.max(400.0));
-    let cw = cw.min(w - 20.0);
-    let x = x.min((w - cw) * 0.5);
+    m.ui.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 190));
+    let cw = (w - 32.0).min(1040.0);
+    let x = (w - cw) * 0.5;
     let mut y = 18.0;
     let got = FEATS.iter().filter(|f| app.profile.feats.contains(f.name)).count();
     m.ui.text_shadow(w * 0.5, y, 30.0, YELLOW, &format!("FEATS  {got}/{}", FEATS.len()), Align::Center);
     y += 44.0;
     m.ui.text(w * 0.5, y, 13.0, Rgba(200, 204, 210, 255), "What a feat asks for stays hidden until you earn it.", Align::Center);
-    y += 26.0;
-    let cols = if cw > 600.0 { 2 } else { 1 };
-    let colw = cw / cols as f32;
+    y += 28.0;
+    // two columns when there's room; otherwise one that scrolls (drag, wheel, arrows)
+    let cols = if cw >= 760.0 { 2 } else { 1 };
+    let gap = 18.0;
+    let colw = (cw - gap * (cols as f32 - 1.0)) / cols as f32;
+    let row_h = 46.0;
+    let rows = FEATS.len().div_ceil(cols);
+    let (top, bottom) = (y, h - 66.0);
+    let view = (bottom - top).max(row_h);
+    let max_scroll = (rows as f32 * row_h - view).max(0.0);
+    let s = &mut app.menu.scroll;
+    *s -= m.nav.drag_y + m.nav.scroll * row_h;
+    if m.nav.up {
+        *s -= row_h;
+    }
+    if m.nav.down {
+        *s += row_h;
+    }
+    *s = s.clamp(0.0, max_scroll);
+    let scroll = *s;
     for (k, f) in FEATS.iter().enumerate() {
-        let c = k % cols;
-        let r = k / cols;
-        let fx = x + c as f32 * colw;
-        let fy = y + r as f32 * 30.0;
-        if fy > h - 70.0 {
-            break;
+        let fx = x + (k % cols) as f32 * (colw + gap);
+        let fy = top + (k / cols) as f32 * row_h - scroll;
+        if fy < top - 0.5 || fy + row_h > bottom + 0.5 {
+            continue;
         }
         let earned = app.profile.feats.contains(f.name);
-        star(m.ui, fx + 10.0, fy + 9.0, 7.0, earned, if earned { YELLOW } else { Rgba(120, 124, 130, 255) });
+        m.ui.rect(fx, fy, colw, row_h - 6.0, Rgba(255, 255, 255, if earned { 20 } else { 9 }));
+        star(m.ui, fx + 16.0, fy + 20.0, 8.0, earned, if earned { YELLOW } else { Rgba(120, 124, 130, 255) });
+        let tw = colw - 40.0;
         if earned {
-            m.ui.text(fx + 24.0, fy, 14.0, Rgba::WHITE, &format!("{} — {} (+{:.0} s)", f.name, f.how, f.bonus), Align::Left);
+            let name = fit(m.ui, 15.0, tw, &format!("{}  +{:.0} s", f.name, f.bonus));
+            m.ui.text(fx + 32.0, fy + 3.0, 15.0, Rgba::WHITE, &name, Align::Left);
+            let how = fit(m.ui, 12.5, tw, f.how);
+            m.ui.text(fx + 32.0, fy + 21.0, 12.5, Rgba(190, 194, 200, 255), &how, Align::Left);
         } else {
-            m.ui.text(fx + 24.0, fy, 14.0, Rgba(140, 144, 150, 255), "???", Align::Left);
+            m.ui.text(fx + 32.0, fy + 11.0, 15.0, Rgba(140, 144, 150, 255), "???", Align::Left);
         }
+    }
+    if max_scroll > 0.0 {
+        // a thin bar on the right shows where in the list you are
+        let bx = x + cw + 6.0;
+        m.ui.rect(bx, top, 3.0, view, Rgba(255, 255, 255, 30));
+        let th = (view * view / (rows as f32 * row_h)).max(24.0);
+        m.ui.rect(bx, top + (view - th) * scroll / max_scroll, 3.0, th, YELLOW);
     }
     if m.button(x, h - 56.0, cw, 44.0, "BACK") || m.nav.back {
         app.go(Screen::Title);
@@ -615,10 +670,17 @@ fn feats(m: &mut M, app: &mut App, w: f32, h: f32) {
 }
 
 fn outfit(m: &mut M, app: &mut App, w: f32, h: f32) {
-    m.ui.rect(0.0, 0.0, w * 0.5_f32.max(if w < 700.0 { 1.0 } else { 0.0 }), h, Rgba(0, 0, 0, 170));
-    let cw = (w - 40.0).min(460.0);
+    // wide: the menu on the left half, the character on the right; tall: the character on top, the menu below
+    let wide = w >= 700.0 && w >= h;
+    let top = if wide { 0.0 } else { (h * 0.46).min(h - 330.0).max(0.0) };
+    if wide {
+        m.ui.rect(0.0, 0.0, w * 0.5, h, Rgba(0, 0, 0, 170));
+    } else {
+        m.ui.rect(0.0, top, w, h - top, Rgba(0, 0, 0, 185));
+    }
+    let cw = if wide { (w * 0.5 - 40.0).min(460.0) } else { w - 40.0 };
     let x = 20.0;
-    let mut y = 18.0;
+    let mut y = top + 18.0;
     m.ui.text_shadow(x, y, 30.0, YELLOW, "OUTFIT", Align::Left);
     y += 50.0;
     let o = &mut app.profile.outfit;
@@ -690,7 +752,8 @@ fn daily(m: &mut M, app: &mut App, w: f32, h: f32) {
         m.ui.text(x + cw - 14.0, y + 12.0, 14.0, Rgba(210, 214, 220, 255), &format!("{}/{}", prog.min(c.target), c.target), Align::Right);
         y += 74.0;
     }
-    m.ui.text(w * 0.5, y + 6.0, 16.0, Rgba::WHITE, &format!("Daily streak: {} (finish all three on consecutive days)", p.streak), Align::Center);
+    let streak = format!("Daily streak: {} (finish all three on consecutive days)", p.streak);
+    m.ui.paragraph(w * 0.5, y + 6.0, 16.0, cw, Rgba::WHITE, &streak, Align::Center);
     let _ = INK;
     if m.button(x, h - 56.0, cw, 44.0, "BACK") || m.nav.back {
         app.go(Screen::Title);

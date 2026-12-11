@@ -6,7 +6,7 @@ use bt_engine::physics::{DT, Vec3};
 
 use crate::game::{App, Screen};
 use crate::input::RawInput;
-use crate::people::Role;
+use crate::people::{Mode, Role};
 use crate::save::MemStore;
 
 fn app(seed: u64) -> App {
@@ -276,17 +276,39 @@ fn the_drone_goes_up_against_a_flier() {
     let sy = a.world.town.spawn_yaw;
     place(&mut a, spawn, sy);
     a.run.heat = 2.5;
+    // a hop isn't flying: two jumps and a second in the air shouldn't bring it
     frames(&mut a, 1, &[], &["Space"]);
-    let mut up = None;
+    frames(&mut a, 20, &[], &[]);
+    frames(&mut a, 1, &[], &["Space"]);
+    for _ in 0..90 {
+        frames(&mut a, 1, &[], &[]);
+        a.run.heat = a.run.heat.max(2.5);
+    }
+    assert!(!a.people.drone.active, "a double jump shouldn't bring the drone");
+    // now fly: jump, then hold jump to climb
+    frames(&mut a, 1, &[], &["Space"]);
+    let (mut up, mut from, mut reached, mut ambush) = (None, Vec3::ZERO, None, 0usize);
     for f in 0..900 {
         frames(&mut a, 1, &["Space"], &[]);
         a.run.heat = a.run.heat.max(2.5);
+        let t = f as f32 / 60.0;
         if a.people.drone.active && up.is_none() {
-            up = Some((f as f32 / 60.0, a.player.pos.y));
+            up = Some((t, a.player.pos.y));
+            from = a.people.drone.pos;
+        }
+        if up.is_some() && reached.is_none() && a.people.drone.pos.distance(a.player.pos) < 8.0 {
+            reached = Some(t - up.unwrap().0);
+            ambush = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::Ambush).count();
         }
     }
-    println!("drone up after {up:?} (s, player height); drone at {:?}", a.people.drone.pos);
-    assert!(up.is_some(), "a flier at 2 stars should bring the drone");
+    let gap = from.distance(a.player.pos);
+    println!(
+        "drone up after {up:?} (s of climbing, player height); launched {gap:.0} m from the player (now); reached within 8 m after {reached:?} s; {ambush} cop(s) waiting below"
+    );
+    let (t, _) = up.expect("a flier at 2 stars should bring the drone");
+    assert!(t >= crate::game::DRONE_AFTER, "it should wait until the player has been up a while ({t:.2} s)");
+    assert!(reached.is_some(), "it should reach the flier");
+    assert!(ambush >= 1, "cops should wait where the flier will come down");
 }
 
 #[test]
@@ -371,5 +393,84 @@ fn debug_throw() {
         if f % 3 == 0 {
             println!("f{f}: chair {p:?} v {v:?} |v| {:.1}; total wall damage {dmg:.0} J; held {:?}", v.length(), a.player.held);
         }
+    }
+}
+
+/// The tutorial moves on when each thing is done, skips what the player already did, waits at most
+/// `TUT_PATIENCE` on a step nobody does, and is saved as done at the end.
+#[test]
+fn the_tutorial_never_gets_stuck() {
+    use crate::game::{TUT_PATIENCE, TUTORIAL};
+    let mut a = app(5);
+    a.profile.tutorial_done = false;
+    a.new_run();
+    a.run.clock = 200.0;
+    let mut log = Vec::new();
+    let mut last = a.tutorial;
+    let mut t = 0.0f32;
+    let mut step = |a: &mut App, n: usize, keys: &[&str], taps: &[&str], log: &mut Vec<String>, t: &mut f32| {
+        for f in 0..n {
+            frames(a, 1, keys, if f == 0 { taps } else { &[] });
+            *t += DT;
+            if a.tutorial != last {
+                log.push(format!("{:.1} s: {:?} -> {:?}", t, last, a.tutorial));
+                last = a.tutorial;
+            }
+        }
+    };
+    // walk: step 0 done
+    step(&mut a, 120, &["KeyW"], &[], &mut log, &mut t);
+    assert_eq!(a.tutorial, Some(1), "walking should finish the first step");
+    // never double jump: it moves on by itself
+    step(&mut a, (TUT_PATIENCE / DT) as usize + 30, &[], &[], &mut log, &mut t);
+    assert_eq!(a.tutorial, Some(2), "a step nobody does moves on after {TUT_PATIENCE} s");
+    // fly
+    step(&mut a, 1, &[], &["Space"], &mut log, &mut t);
+    step(&mut a, 150, &["Space"], &[], &mut log, &mut t);
+    assert!(a.tutorial >= Some(3), "flying should finish the fly step: {:?}", a.tutorial);
+    // land, tackle before the tackle step comes up: it should be skipped when it does
+    step(&mut a, 400, &[], &[], &mut log, &mut t);
+    step(&mut a, 1, &[], &["Mouse0"], &mut log, &mut t);
+    step(&mut a, 60 * 40, &[], &[], &mut log, &mut t);
+    for l in &log {
+        println!("{l}");
+    }
+    println!("tutorial over after {t:.1} s; saved as done: {}", a.profile.tutorial_done);
+    assert_eq!(a.tutorial, None, "the tutorial should be over (stuck on {:?})", a.tutorial.map(|s| TUTORIAL[s]));
+    assert!(a.profile.tutorial_done);
+}
+
+/// Keyboard through the menus: every screen opens with its first item selected, whatever was selected on the
+/// screen before (a button that switches screens used to leave the new screen's cursor on the old position).
+#[test]
+fn menus_open_with_the_first_item_selected() {
+    let mut a = App::new(Box::new(MemStore::default()), false, false, 9);
+    let mut log = Vec::new();
+    let key = |a: &mut App, k: &str, log: &mut Vec<String>| {
+        frames(a, 1, &[], &[k]);
+        frames(a, 2, &[], &[]);
+        log.push(format!("{k:>9} -> {:?} sel {}", a.screen, a.menu.sel));
+    };
+    frames(&mut a, 2, &[], &[]);
+    assert_eq!(a.screen, Screen::Warning);
+    // warning: down to "continue", Enter
+    key(&mut a, "ArrowDown", &mut log);
+    key(&mut a, "Enter", &mut log);
+    assert_eq!((a.screen, a.menu.sel), (Screen::Title, 0), "{log:#?}");
+    // title: down to OUTFIT (4th), open it, back out, then FEATS
+    for _ in 0..3 {
+        key(&mut a, "ArrowDown", &mut log);
+    }
+    key(&mut a, "Enter", &mut log);
+    assert_eq!((a.screen, a.menu.sel), (Screen::Outfit, 0), "{log:#?}");
+    key(&mut a, "Escape", &mut log);
+    assert_eq!((a.screen, a.menu.sel), (Screen::Title, 0), "{log:#?}");
+    for _ in 0..4 {
+        key(&mut a, "ArrowDown", &mut log);
+    }
+    key(&mut a, "Enter", &mut log);
+    assert_eq!((a.screen, a.menu.sel), (Screen::Settings, 0), "{log:#?}");
+    for l in &log {
+        println!("{l}");
     }
 }

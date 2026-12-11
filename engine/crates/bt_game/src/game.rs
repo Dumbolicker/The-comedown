@@ -48,6 +48,9 @@ pub struct Call {
     pub heat: f32,
 }
 
+/// How high (m above the ground) and how long (s) someone has to fly before the drone goes up.
+pub const DRONE_HEIGHT: f32 = 6.0;
+pub const DRONE_AFTER: f32 = 2.5;
 /// Seconds a bystander spends on the phone before the call counts.
 pub const CALL_SECS: f32 = 2.5;
 /// Heat a knockdown adds: seen by a cop, phoned in by a bystander, or nobody saw.
@@ -73,6 +76,8 @@ pub struct Requests {
     pub quit: bool,
 }
 
+/// Seconds a tutorial step waits for the player before moving on anyway.
+pub const TUT_PATIENCE: f32 = 15.0;
 pub const TUTORIAL: [&str; 7] = [
     "Move with WASD (left stick, or the left of the screen)",
     "Jump with Space. Press it again in the air to double jump",
@@ -111,6 +116,10 @@ pub struct App {
     pub seed: u64,
     pub tutorial: Option<usize>,
     tut_progress: f32,
+    /// Seconds on the current tutorial step (it moves on by itself after `TUT_PATIENCE`).
+    tut_t: f32,
+    /// Tutorial steps the player has already shown they can do (bit per step), so the hint skips them.
+    tut_done: u8,
     pub deposit: u32,
     pub new_feats: Vec<String>,
     pub requests: Requests,
@@ -119,6 +128,8 @@ pub struct App {
     pub seen: bool,
     siren_t: f32,
     drone_t: f32,
+    /// Seconds the player has been flying more than `DRONE_HEIGHT` up; the drone goes up past `DRONE_AFTER`.
+    high_t: f32,
     crackle_t: f32,
     heartbeat_t: f32,
     pub web: bool,
@@ -190,6 +201,8 @@ impl App {
             seed,
             tutorial: None,
             tut_progress: 0.0,
+            tut_t: 0.0,
+            tut_done: 0,
             deposit: 0,
             new_feats: Vec::new(),
             requests: Requests::default(),
@@ -198,6 +211,7 @@ impl App {
             seen: false,
             siren_t: 0.0,
             drone_t: 0.0,
+            high_t: 0.0,
             crackle_t: 0.0,
             heartbeat_t: 0.0,
             web,
@@ -264,8 +278,11 @@ impl App {
             }
         }
         self.calls.clear();
+        self.high_t = 0.0;
         self.tutorial = if self.profile.tutorial_done { None } else { Some(0) };
         self.tut_progress = 0.0;
+        self.tut_t = 0.0;
+        self.tut_done = 0;
         self.acc = 0.0;
         self.trauma = 0.0;
         self.new_feats.clear();
@@ -455,8 +472,23 @@ impl App {
         let (n, speed) = cops_for(self.run.stars());
         self.people.cops_wanted = n;
         self.people.cop_speed = speed;
-        if self.player.flying && self.run.stars() >= 2 {
-            self.people.launch_drone(self.player.pos);
+        // the drone: only for someone who's really up there, launched by the nearest cop, and it has to fly over
+        if self.player.flying && self.player.pos.y - ground > DRONE_HEIGHT {
+            self.high_t += DT;
+        } else if !self.player.airborne() {
+            self.high_t = 0.0;
+        }
+        if self.high_t > DRONE_AFTER && self.run.stars() >= 2 && !self.people.drone.active {
+            let me = self.player.pos;
+            let from = self
+                .people
+                .list
+                .iter()
+                .filter(|p| p.role == Role::Cop && p.down.is_none() && !p.gone)
+                .map(|p| p.pos)
+                .min_by(|a, b| a.distance_squared(me).total_cmp(&b.distance_squared(me)))
+                .unwrap_or(me + Vec3::new(55.0, 0.0, 0.0).with_y(me.y.max(25.0)));
+            self.people.launch_drone(from + Vec3::Y * 1.5);
         }
         if self.run.stars() == 0 {
             self.people.recall_drone();
@@ -552,9 +584,7 @@ impl App {
             let c = rgb(sub.color);
             [c[0], c[1], c[2]]
         };
-        if self.tutorial == Some(3) {
-            self.advance_tutorial();
-        }
+        self.tut_did(3);
     }
 
     fn cop_sees(&self) -> bool {
@@ -768,17 +798,10 @@ impl App {
         for e in plevs {
             match e {
                 player::PlEv::Step { run } => self.sfx.step(me, run),
-                player::PlEv::Jump => {
-                    self.sfx.jump(me, false);
-                    if self.tutorial == Some(1) {
-                        self.tut_progress += 0.5;
-                    }
-                }
+                player::PlEv::Jump => self.sfx.jump(me, false),
                 player::PlEv::DoubleJump => {
                     self.sfx.jump(me, true);
-                    if self.tutorial == Some(1) {
-                        self.advance_tutorial();
-                    }
+                    self.tut_did(1);
                 }
                 player::PlEv::Fly => self.sfx.fly(me),
                 player::PlEv::Land { speed } => {
@@ -793,9 +816,7 @@ impl App {
                 }
                 player::PlEv::Tackle => {
                     self.sfx.whoosh(me);
-                    if self.tutorial == Some(4) {
-                        self.advance_tutorial();
-                    }
+                    self.tut_did(4);
                 }
                 player::PlEv::TackleHit { pos, mass } => {
                     self.sfx.thump(pos, mass * 30.0, false);
@@ -809,9 +830,7 @@ impl App {
                 player::PlEv::Throw { .. } => {
                     self.run.stats.thrown += 1;
                     self.sfx.whoosh(me);
-                    if self.tutorial == Some(5) {
-                        self.advance_tutorial();
-                    }
+                    self.tut_did(5);
                 }
                 player::PlEv::Drop => {}
                 player::PlEv::Flop => {
@@ -864,9 +883,15 @@ impl App {
         }
     }
 
+    /// The player just did tutorial step `step`'s thing (whenever that was).
+    fn tut_did(&mut self, step: usize) {
+        self.tut_done |= 1 << step;
+    }
+
     fn advance_tutorial(&mut self) {
         if let Some(s) = self.tutorial {
             self.tut_progress = 0.0;
+            self.tut_t = 0.0;
             if s + 1 >= TUTORIAL.len() {
                 self.tutorial = None;
                 self.profile.tutorial_done = true;
@@ -880,30 +905,23 @@ impl App {
 
     fn tutorial_step(&mut self, c: &Controls) {
         let Some(s) = self.tutorial else { return };
-        match s {
-            0 => {
-                if c.mv.0.abs() + c.mv.1.abs() > 0.3 {
-                    self.tut_progress += DT;
-                }
-                if self.tut_progress > 1.2 {
-                    self.advance_tutorial();
-                }
+        if c.mv.0.abs() + c.mv.1.abs() > 0.3 {
+            self.tut_progress += DT;
+            if self.tut_progress > 1.2 {
+                self.tut_did(0);
             }
-            2 => {
-                if self.player.flying {
-                    self.tut_progress += DT;
-                }
-                if self.tut_progress > 0.8 {
-                    self.advance_tutorial();
-                }
-            }
-            6 => {
-                self.tut_progress += DT;
-                if self.tut_progress > 5.0 {
-                    self.advance_tutorial();
-                }
-            }
-            _ => {}
+        }
+        if self.player.flying && self.player.fly_time > 0.8 {
+            // flying means they've got jumping too
+            self.tut_did(1);
+            self.tut_did(2);
+        }
+        self.tut_t += DT;
+        let done = self.tut_done & (1 << s) != 0;
+        // the last line just has to be read; any other step moves on once done, or after a while regardless
+        let patience = if s + 1 == TUTORIAL.len() { 6.0 } else { TUT_PATIENCE };
+        if (done && self.tut_t > 0.6) || self.tut_t > patience {
+            self.advance_tutorial();
         }
     }
 
@@ -911,7 +929,13 @@ impl App {
     fn scene(&mut self, dt: f32) {
         let mods = self.run.mods();
         let playing = matches!(self.screen, Screen::Play | Screen::Pause | Screen::Results);
-        let (eye, target) = if playing { self.play_camera(dt, &mods) } else { self.title_camera() };
+        let (eye, target) = if playing {
+            self.play_camera(dt, &mods)
+        } else if self.screen == Screen::Outfit {
+            self.outfit_camera()
+        } else {
+            self.title_camera()
+        };
         let mut fov = self.settings.fov;
         if self.run.has(Fx::Ffwd) {
             fov += 10.0;
@@ -933,6 +957,8 @@ impl App {
         if playing {
             let fp = self.player.first_person && self.player.flop.is_none() && !mods.object;
             self.player.draw(&self.world, &mut self.items, &mods, fp);
+        } else if self.screen == Screen::Outfit {
+            self.player.draw(&self.world, &mut self.items, &player::Mods::default(), false);
         }
         self.draw_stashes();
         self.prompt = self.find_prompt();
@@ -983,6 +1009,25 @@ impl App {
         self.cam_eye = eye;
         let target = pivot + aim * 3.0 - shoulder * 0.0;
         (eye + jitter + sway, target + jitter * 0.5)
+    }
+
+    /// The outfit screen: a camera in front of the player, swaying a little so the outfit reads in 3D, framing them in
+    /// the part of the screen the menu doesn't cover (the right half when wide, the top when tall).
+    fn outfit_camera(&mut self) -> (Vec3, Vec3) {
+        let c = self.player.pos;
+        let sway = Quat::from_rotation_y((self.time * 0.4).sin() * 0.55);
+        let f = sway * self.player.forward();
+        let (w, h) = self.screen_px;
+        let (eye, target) = if w >= 700.0 && w >= h {
+            let eye = c + f * 3.3 + Vec3::Y * 1.3;
+            let look = c + Vec3::Y * 0.95;
+            let right = (look - eye).normalize_or_zero().cross(Vec3::Y).normalize_or_zero();
+            (eye, look - right * 1.0)
+        } else {
+            (c + f * 4.4 + Vec3::Y * 1.7, c + Vec3::Y * 0.05)
+        };
+        self.cam_eye = eye;
+        (eye, target)
     }
 
     fn title_camera(&mut self) -> (Vec3, Vec3) {

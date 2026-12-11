@@ -59,7 +59,10 @@ over.
       (1 star) 4 s later. Knocking the caller down drops the call.*
 - [x] Prove the chase: a scenario where heat brings cops who path to the player (A*) and bust them if they stand still.
       *First cop 64.5 m out, closest approach 1.05 m, bust at 18.75 s, clock 200 → 173.2 (−10 s fine + drain).*
-- [ ] The drone launches against a flier at 2+ stars and the landing ambush waits below
+- [x] The drone launches against a flier at 2+ stars and the landing ambush waits below. *It used to appear 18 m over
+      the player 0.25 s after a hop. Now it needs 2.5 s of flight more than 6 m up, takes off from the nearest cop
+      (78 m away in the test) and flies over at up to 14 m/s: up after 3.7 s of climbing, within 8 m of the flier
+      5.4 s later, 2 cops waiting below. A double jump at 2 stars doesn't bring it.*
 
 ### Destruction
 - [x] One propane tank blows out the nearest walls of a small house (about a third to two-thirds of it), not all of it.
@@ -71,10 +74,17 @@ over.
       hole with the energy left. *30 kg armchair: 88 → 81 panels (a real hole), sprinting into it: 88 → 88.*
 
 ### Interface
-- [ ] Tutorial: each step moves on when done or after a while; it can't sit on "double jump" for a whole run
-- [ ] Feats screen fits all 20 (two columns when wide, scrolls on phones)
-- [ ] Title text readable over a bright sky; the outfit screen shows the character
-- [ ] Menu selection: a button that changes screens no longer leaves the new screen's cursor on the wrong item
+- [x] Tutorial: each step moves on when done or after a while; it can't sit on "double jump" for a whole run.
+      *Steps move on when done, skip what the player already did, wait at most 15 s, and the end is saved: a run
+      that never double jumps or throws is through it in 55 s.*
+- [x] Feats screen fits all 20 (two columns when wide, scrolls on phones). *Two columns of 10 at 1280×720 (name,
+      bonus and what it asked for under it); one column on a 390×844 phone with drag, wheel and arrow scrolling and a
+      position bar.*
+- [x] Title text readable over a bright sky; the outfit screen shows the character. *A dark plate behind the title
+      column; on phones the name shrinks to fit and the lines under it wrap. The outfit camera stands in front of the
+      player, swaying slowly: right half on wide screens, top half on phones.*
+- [x] Menu selection: a button that changes screens no longer leaves the new screen's cursor on the wrong item.
+      *Test walks warning → title → outfit → title → settings by keyboard: every screen opens on item 0.*
 - [x] Phones: the interface is drawn at the right size (it came out about twice too big and cropped). *The canvas
       is measured every frame: 390×844 CSS at 2× → a 780×1688 surface, warning screen fits (screenshot).*
 - [x] The fps readout smoothed per frame, so a 3 fps machine read 30+. It's now smoothed over half a second of real

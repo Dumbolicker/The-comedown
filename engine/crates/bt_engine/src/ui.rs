@@ -288,6 +288,26 @@ impl Ui {
     /// Breaks `text` into lines no wider than `max_w`, then draws them. Returns the height used.
     pub fn paragraph(&mut self, x: f32, y: f32, size: f32, max_w: f32, c: Rgba, text: &str, align: Align) -> f32 {
         let line_h = size * 1.3;
+        let lines = self.wrap(size, max_w, text);
+        for (i, l) in lines.iter().enumerate() {
+            self.text(x, y + i as f32 * line_h, size, c, l, align);
+        }
+        lines.len() as f32 * line_h
+    }
+
+    /// The height `paragraph` would use, without drawing anything.
+    pub fn paragraph_height(&mut self, size: f32, max_w: f32, text: &str) -> f32 {
+        self.wrap(size, max_w, text).len() as f32 * size * 1.3
+    }
+
+    /// The largest size up to `size` at which `text` fits on one line `max_w` wide.
+    pub fn fit_size(&mut self, size: f32, max_w: f32, text: &str) -> f32 {
+        let w = self.text_width(size, text);
+        if w <= max_w || w <= 0.0 { size } else { (size * max_w / w).floor() }
+    }
+
+    /// `text` broken into lines no wider than `max_w` (at word boundaries; `\n` starts a new line).
+    pub fn wrap(&mut self, size: f32, max_w: f32, text: &str) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         for para in text.split('\n') {
             let mut cur = String::new();
@@ -302,10 +322,7 @@ impl Ui {
             }
             lines.push(cur);
         }
-        for (i, l) in lines.iter().enumerate() {
-            self.text(x, y + i as f32 * line_h, size, c, l, align);
-        }
-        lines.len() as f32 * line_h
+        lines
     }
 }
 
