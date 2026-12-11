@@ -530,7 +530,7 @@ impl App {
                 .people
                 .list
                 .iter()
-                .filter(|p| p.role == Role::Cop && !p.gone && p.down.is_none())
+                .filter(|p| p.role == Role::Cop && !p.gone && p.down.is_none() && p.mode != Mode::OffDuty)
                 .min_by(|a, b| a.pos.distance(me).total_cmp(&b.pos.distance(me)))
             {
                 let at = p.pos;
@@ -589,11 +589,14 @@ impl App {
 
     fn cop_sees(&self) -> bool {
         let me = self.player.center(&self.world) + Vec3::Y * 0.5;
-        self.people
-            .list
-            .iter()
-            .any(|p| p.role == Role::Cop && !p.gone && p.down.is_none() && p.pos.distance(me) < 40.0 && self.world.clear_line(p.pos + Vec3::Y * 1.6, me))
-            || (self.people.drone.active && self.people.drone.crashed.is_none())
+        self.people.list.iter().any(|p| {
+            p.role == Role::Cop
+                && !p.gone
+                && p.down.is_none()
+                && p.mode != Mode::OffDuty
+                && p.pos.distance(me) < 40.0
+                && self.world.clear_line(p.pos + Vec3::Y * 1.6, me)
+        }) || (self.people.drone.active && self.people.drone.crashed.is_none())
     }
 
     /// A knockdown: a cop who sees it brings heat at once; a bystander who sees it phones it in (stop them and the

@@ -474,3 +474,50 @@ fn menus_open_with_the_first_item_selected() {
         println!("{l}");
     }
 }
+
+/// When the heat drops, the cops it no longer needs walk off and sign off out of sight; none blinks out of
+/// existence near the player.
+#[test]
+fn spare_cops_walk_off_instead_of_vanishing() {
+    let mut a = app(31);
+    let spawn = a.world.town.spawn;
+    let sy = a.world.town.spawn_yaw;
+    place(&mut a, spawn, sy);
+    a.run.heat = 2.5;
+    for _ in 0..60 * 12 {
+        frames(&mut a, 1, &[], &[]);
+        a.run.heat = a.run.heat.max(2.5);
+        a.people.bust_immune = 5.0;
+    }
+    let on_duty = |a: &App| a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode != Mode::OffDuty).count();
+    let before = on_duty(&a);
+    a.run.heat = 0.0;
+    let mut prev: Vec<(bool, Vec3)> = a.people.list.iter().map(|p| (p.gone, p.pos)).collect();
+    let (mut walking_max, mut signed_off, mut vanished_close) = (0usize, 0usize, 0usize);
+    for _ in 0..60 * 45 {
+        frames(&mut a, 1, &[], &[]);
+        a.run.heat = 0.0;
+        a.people.bust_immune = 5.0;
+        walking_max = walking_max.max(a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::OffDuty).count());
+        let cam = a.camera.eye;
+        for (i, p) in a.people.list.iter().enumerate() {
+            if i < prev.len() && p.role == Role::Cop && p.gone && !prev[i].0 {
+                signed_off += 1;
+                let at = prev[i].1;
+                let seen = a.world.clear_line(cam, at + Vec3::Y * 1.0) || a.world.clear_line(cam, at + Vec3::Y * 1.8);
+                println!("cop {i} signed off {:.0} m from the camera, {}", at.distance(cam), if seen { "in view" } else { "out of sight" });
+                if seen && at.distance(cam) < crate::world::DRAW_DISTANCE {
+                    vanished_close += 1;
+                }
+            }
+        }
+        prev = a.people.list.iter().map(|p| (p.gone, p.pos)).collect();
+    }
+    println!(
+        "{before} cops on duty at 2 stars; after the heat dropped, up to {walking_max} walking off at once, {signed_off} signed off, {vanished_close} vanished in view"
+    );
+    assert!(before >= 1, "2 stars should bring cops");
+    assert!(walking_max >= 1, "spare cops should walk off");
+    assert_eq!(vanished_close, 0, "no cop should blink out where the camera can see");
+    assert!(signed_off >= 1, "they should sign off once out of sight");
+}

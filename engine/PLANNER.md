@@ -92,9 +92,47 @@ over.
       rather than skipping time.)
 
 ### Camera, sound and platforms
-- [ ] Measure the third-person camera: never inside a wall over a whole bot run
-- [ ] Measure the sound: render the synth offline during the bot run (peak never above 1.0, every event audible)
-- [ ] Bot: fly for real (it was cut off every 0.6 s), grab props near condemned buildings and throw at a panel
+- [x] Measure the third-person camera: never inside a wall over a whole bot run. *Measured every frame: eye inside
+      a solid 28 of 14,162 frames (0.20%), a wall between it and the player 2 (0.01%). Not zero yet: Round 3.*
+- [x] Measure the sound: render the synth offline during the bot run (peak never above 1.0, every event audible).
+      *Peak 0.624, 0 samples over 1.0; 426 sounds within 20 m, none under 5% gain. Loudness median RMS 0.038
+      (about −28 dBFS): quiet, Round 3.*
+- [x] Bot: fly for real (it was cut off every 0.6 s), grab props near condemned buildings and throw at a panel.
+      *Flights run their course (64.3 m reached, was 5.4 m). It pressed E every frame next to a prop, which grabs
+      and drops (66 grabs, 0 throws); now 6 grabs → aimed lobs, 7 panels and 2 collapses in 240 s.*
+- [x] Spare cops walk off to a patrol point and sign off out of the camera's sight (they used to blink out). *Test:
+      2 cops walk off, one signs off 37 m away out of sight, 0 vanish in view; one coming back if heat rises.*
 
-## Round 3
-Written by round 2's review.
+### Round 2 review: what the bot, the tests and the screenshots found
+Bot: seed 7, 240 s, 1280×720, 35 screenshots. Frame (sim + scene + interface) median 0.73 ms, p95 0.91 ms, p99
+1.17 ms, max 8.95 ms (round 1: 0.86 / 1.27 / 4.85 / 9.5). After the grab fix: 3 runs of 80.2 s, 74.2 s and 85.6+ s
+(round 1: 63.5, 54.9, 90.2), 7 panels, 2 collapses, 2 booms, 1 fire, 1 cop down, 3 busts, 0 anomalies. 29 tests
+pass (14 engine, 15 game scenarios and units on top of the earlier ones).
+
+Seen in the screenshots: the tutorial starts over every run, so a player who dies at 45 s keeps reading "double
+jump"; the propane fireball is an opaque white ball; score popups stack on top of each other and of speech bubbles;
+the stash arrows along the top edge sit on the HUD panels; the bot walked into a house wall trying to reach a
+stash inside (it steers straight, no paths); a first-person frame was all wall.
+
+## Round 3: fixes from round 2's review
+
+### Feel and realism
+- [ ] The tutorial carries over between runs: it resumes at the step you reached and skips what you've done
+- [ ] Explosions look like one: a white-hot flash that cools through orange to smoke in about a second, a light
+      that lights the street, dust and debris; the blast knocks down people near it (behind cover, less)
+- [ ] The third-person camera keeps 0.2 m off walls (a sphere, not a ray): 0 frames inside solids in the bot run
+- [ ] First person: the eye never ends up inside a wall
+
+### Interface
+- [ ] Score popups stack instead of overlapping, and keep clear of speech bubbles
+- [ ] Stash arrows stay out of the HUD panels
+
+### Sound
+- [ ] The mix about 6 dB louder (median RMS near 0.07) with a limiter so the peak stays at or under 1.0
+
+### Review bot
+- [ ] It follows paths on the nav grid (through doors) instead of steering straight at goals behind walls
+- [ ] More of its grabs end in a throw
+
+## Round 3 review
+Written when round 3's fixes are in.

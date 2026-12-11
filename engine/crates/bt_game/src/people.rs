@@ -56,6 +56,9 @@ pub enum Mode {
     Leave,
     /// Stopped to stare (at a folded player).
     Stare,
+    /// Cops the heat no longer needs: they walk off to a patrol point (their `home`) and sign off there, or once
+    /// well out of sight. Called back first if the heat comes back up.
+    OffDuty,
 }
 
 pub struct Down {
@@ -149,6 +152,7 @@ const HAIR: [u32; 6] = [0x1b1410, 0x3b2a1a, 0x6b4a2b, 0xb08a50, 0x8a8a8a, 0x2a1a
 pub const LINES_HIT: [&str; 8] = ["OW!", "Hey!", "My spine!", "What is WRONG with you", "I'm calling someone!", "Not again", "My good jeans!", "Unbelievable."];
 pub const LINES_SCARED: [&str; 6] = ["Run!", "He's at it again!", "Not today!", "AAAH", "Somebody do something", "I didn't see anything!"];
 pub const LINES_COP: [&str; 5] = ["Stop right there!", "On the ground!", "Dispatch, I've got eyes on him", "Don't make me run", "You're coming with me"];
+pub const LINES_OFF: [&str; 4] = ["Dispatch, I lost him", "He's gone. Whatever.", "Not paid enough for this", "I'm going back to the car"];
 pub const LINES_WORRY: [&str; 4] = ["Buddy? You good?", "Should I call someone?", "Sir? Sir!", "Oh no. Oh no no no"];
 
 fn look(rng: &mut Rng, role: Role) -> Look {
@@ -373,8 +377,20 @@ impl People {
 
     /// Cops on the map follow the heat: more stars, more cops. They arrive from the road, out of sight.
     fn manage_cops(&mut self, world: &mut World, cam: Vec3) {
-        let cops = self.list.iter().filter(|p| p.role == Role::Cop && !p.gone).count();
-        if cops < self.cops_wanted {
+        let on_duty = |p: &Person| p.role == Role::Cop && !p.gone && p.mode != Mode::OffDuty;
+        let cops = self.list.iter().filter(|p| on_duty(p)).count();
+        // a cop walking off comes back before a new one is sent
+        let recall = if cops < self.cops_wanted {
+            self.list.iter().position(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::OffDuty && p.down.is_none())
+        } else {
+            None
+        };
+        if let Some(i) = recall {
+            let p = &mut self.list[i];
+            p.mode = Mode::Chase;
+            p.home = None;
+            p.path.clear();
+        } else if cops < self.cops_wanted {
             // the spawn farthest from the camera but within 70 m of the player
             let target = self.target;
             let best = world
@@ -391,8 +407,30 @@ impl People {
                 self.list[i].say = Some((line, 2.0));
             }
         } else if cops > self.cops_wanted {
-            // extra cops give up and leave
-            if let Some(p) = self.list.iter_mut().find(|p| p.role == Role::Cop && !p.gone && p.down.is_none()) {
+            // extra cops give up and walk off to the patrol point farthest from the player
+            let target = self.target;
+            let dest = world.town.cop_spawns.iter().copied().max_by(|a, b| a.distance(target).total_cmp(&b.distance(target)));
+            let line = self.rng.pick(&LINES_OFF).to_string();
+            if let Some(p) = self.list.iter_mut().find(|p| on_duty(p) && p.down.is_none()) {
+                p.mode = Mode::OffDuty;
+                p.home = Some(dest.unwrap_or(p.pos));
+                p.path.clear();
+                p.repath = 0.0;
+                p.say = Some((line, 2.0));
+            }
+        }
+        // they sign off where the camera can't see it happen: past the draw distance, or out of its line of sight
+        // (at the patrol point, or well away from the player)
+        for i in 0..self.list.len() {
+            let p = &self.list[i];
+            if p.role != Role::Cop || p.gone || p.mode != Mode::OffDuty || p.down.is_some() {
+                continue;
+            }
+            let d = p.pos.distance(cam);
+            let there = p.home.is_none_or(|h| Vec3::new(h.x - p.pos.x, 0.0, h.z - p.pos.z).length() < 2.0);
+            let unseen = || !world.clear_line(cam, p.pos + Vec3::Y * 1.0) && !world.clear_line(cam, p.pos + Vec3::Y * 1.8);
+            if d > crate::world::DRAW_DISTANCE || ((there || d > 35.0) && unseen()) {
+                let p = &mut self.list[i];
                 p.gone = true;
                 if let Some(c) = world.physics.world.colliders.get_mut(p.collider) {
                     c.set_enabled(false);
@@ -587,6 +625,22 @@ impl People {
                     p.path.clear();
                 }
             }
+            Mode::OffDuty => {
+                // a walk back, not a run
+                let goal = p.home.unwrap_or(p.pos);
+                p.repath -= dt;
+                if p.path.is_empty() || p.repath <= 0.0 {
+                    let pos = p.pos;
+                    p.path = world.nav.find_path((pos.x, pos.z), (goal.x, goal.z), 9000).unwrap_or_default();
+                    p.path_i = 0;
+                    p.repath = 4.0;
+                }
+                want = follow(p, 1.7);
+                if p.path.is_empty() {
+                    let to = goal - p.pos;
+                    want = Vec3::new(to.x, 0.0, to.z).normalize_or_zero() * 1.7;
+                }
+            }
             Mode::Chase | Mode::Ambush => {
                 let goal = if p.mode == Mode::Ambush { self.target + self.target_vel * 1.2 } else { self.target };
                 let to = goal - p.pos;
@@ -751,7 +805,7 @@ impl People {
     /// Cops go where a flyer is about to come down.
     pub fn ambush(&mut self, on: bool) {
         for p in &mut self.list {
-            if p.role == Role::Cop && p.down.is_none() && !p.gone {
+            if p.role == Role::Cop && p.down.is_none() && !p.gone && p.mode != Mode::OffDuty {
                 let m = if on { Mode::Ambush } else { Mode::Chase };
                 if p.mode != m {
                     p.mode = m;

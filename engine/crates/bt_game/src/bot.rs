@@ -219,12 +219,17 @@ impl Brain {
                             self.think_t = 0.4;
                         }
                         Goal::Prop(i) if dist < 1.9 => {
-                            self.taps.push("KeyE");
-                            if app.player.held.is_none() && self.think_t < 0.1 {
-                                // couldn't lift it (too heavy, or not facing): try something else
-                                self.blacklist.push((Goal::Prop(i), app.time + 30.0));
-                            }
                             want_move = false;
+                            if app.player.held.is_some() {
+                                // got it (E again would drop it): off to throw it
+                                self.think_t = 0.0;
+                            } else {
+                                self.taps.push("KeyE");
+                                if self.think_t < 0.1 {
+                                    // couldn't lift it (too heavy, or not facing): try something else
+                                    self.blacklist.push((Goal::Prop(i), app.time + 30.0));
+                                }
+                            }
                         }
                         Goal::Throw(_) if dist < 5.5 && app.player.held.is_some() => {
                             // lob it at the panel: the low ballistic angle for the throw's speed, less the lift the
@@ -418,6 +423,9 @@ pub fn main(args: &[String]) {
     let mut max_alt = 0.0f32;
     let mut prev_stats = app.run.stats.clone();
     let mut throws = 0usize;
+    // what the bot spent its time on, and how often it got something in its hands
+    let mut goal_secs = [0.0f32; 6];
+    let (mut grabs, mut was_holding) = (0usize, false);
     // the camera: frames with the eye inside something solid, or with a wall between it and the player
     let (mut play_frames, mut cam_inside, mut cam_blocked) = (0usize, 0usize, 0usize);
     // the sound, rendered offline at 48 kHz exactly as the audio thread would
@@ -469,6 +477,19 @@ pub fn main(args: &[String]) {
         all_ms.push(ms);
         t += DT;
         throws = brain.throws;
+        goal_secs[match brain.goal {
+            Goal::Stash(_) => 0,
+            Goal::Person(_) => 1,
+            Goal::Prop(_) => 2,
+            Goal::Throw(_) => 3,
+            Goal::Fly => 4,
+            Goal::Wander(_) => 5,
+        }] += DT;
+        let holding = app.player.held.is_some();
+        if holding && !was_holding {
+            grabs += 1;
+        }
+        was_holding = holding;
 
         // sound: feed this frame's commands to the synth and render 1/60 s
         for c in app.take_audio() {
@@ -672,7 +693,12 @@ pub fn main(args: &[String]) {
         let avg = shots.iter().map(|s| s.1).sum::<f32>() / shots.len() as f32;
         let _ = writeln!(report, "screenshots: {} (render+readback {:.0} ms each on this machine's software GPU)", shots.len(), avg);
     }
-    let _ = writeln!(report, "highest point reached: {max_alt:.1} m; aimed throws: {throws}");
+    let _ = writeln!(report, "highest point reached: {max_alt:.1} m; grabs: {grabs}; aimed throws: {throws}");
+    let _ = writeln!(
+        report,
+        "time on goals: stash {:.0} s, person {:.0} s, prop {:.0} s, throw {:.0} s, fly {:.0} s, wander {:.0} s",
+        goal_secs[0], goal_secs[1], goal_secs[2], goal_secs[3], goal_secs[4], goal_secs[5]
+    );
     let _ = writeln!(
         report,
         "camera (third person, {play_frames} frames): eye inside something solid {cam_inside} ({:.2}%), a wall between it and the player {cam_blocked} ({:.2}%)",
