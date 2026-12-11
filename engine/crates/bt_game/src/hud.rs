@@ -18,7 +18,7 @@ fn hex(c: u32) -> Rgba {
     Rgba::hex(c)
 }
 
-fn commas(n: u64) -> String {
+pub fn commas(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, ch) in s.chars().enumerate() {
@@ -264,6 +264,11 @@ pub fn draw(ui: &mut Ui, app: &App) -> Taken {
             ui.text(cx, by + 4.0, 14.0, Rgba(20, 20, 24, (255.0 * a) as u8), line, Align::Center);
             taken.add([bx, by, tw + 16.0, 32.0]);
         }
+    }
+
+    // BUSTED (drawn further down) takes the middle of the screen while it shows: keep the popups off it
+    if r.busted_t > 0.0 {
+        taken.add([w * 0.5 - 190.0, h * 0.42 - 4.0, 380.0, 76.0]);
     }
 
     // popups: small world-anchored ones float up from where it happened, newest first, so the latest lands on the spot

@@ -648,3 +648,105 @@ fn a_tank_that_goes_off_in_the_hands_throws_the_player() {
     assert!(a.player.flop.is_some(), "the blast should throw the player");
     frames(&mut a, 60 * 4, &[], &[]);
 }
+
+#[test]
+fn cops_called_off_walk_away_without_flooding_the_planner() {
+    // five stars brings the whole force; then the heat falls to one star and the extra cops walk off. A walk across
+    // town is longer than one search's budget (9,000 cells of the 0.5 m grid), and an unfinished search used to be
+    // retried every tick: 6 cops, 360 searches a second, 5 ms a frame. Now a long walk goes in legs, a failed search
+    // waits, and they head for the nearest patrol point out of the way. From here two of them also used to walk in
+    // place against a car the grid didn't know about (6 still on the map after a minute): resting cars are now
+    // stamped into the grid, and anyone blocked steps aside
+    let mut a = app(7);
+    // where the review bot was when the heat dropped (the far patrol point is 140 m off, across town)
+    place(&mut a, Vec3::new(43.0, 0.0, -2.0), 0.0);
+    let mut on_duty = 0;
+    for _ in 0..(25 * 60) {
+        frames(&mut a, 1, &[], &[]);
+        a.run.heat = 5.5;
+        a.people.bust_immune = 10.0;
+        on_duty = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode != Mode::OffDuty).count();
+    }
+    a.people.plans = 0;
+    let (mut worst, mut gone_at, mut walked) = (0u32, None, 0.0f32);
+    let start: Vec<(usize, Vec3)> = a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Cop && !p.gone).map(|(i, p)| (i, p.pos)).collect();
+    for sec in 0..60 {
+        for _ in 0..60 {
+            frames(&mut a, 1, &[], &[]);
+            a.run.heat = 1.2;
+            a.people.bust_immune = 10.0;
+        }
+        worst = worst.max(std::mem::take(&mut a.people.plans));
+        let off = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::OffDuty).count();
+        if off == 0 && gone_at.is_none() && sec > 0 {
+            gone_at = Some(sec + 1);
+        }
+    }
+    for (i, from) in &start {
+        let p = &a.people.list[*i];
+        walked = walked.max(Vec3::new(p.pos.x - from.x, 0.0, p.pos.z - from.z).length());
+    }
+    let left = a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone).count();
+    println!(
+        "{on_duty} cops at five stars; called off: worst {worst} searches in a second, all off duty gone after {gone_at:?} s, {left} left, farthest walk {walked:.0} m"
+    );
+    assert!(on_duty >= 5, "five stars should bring the force ({on_duty})");
+    assert!(worst <= 30, "{worst} path searches in one second");
+    assert!(gone_at.is_some_and(|t| t <= 45), "the called-off cops should be gone in under 45 s ({gone_at:?})");
+}
+
+#[test]
+fn a_roof_coming_down_floors_the_player_and_he_gets_out() {
+    // standing in a condemned trailer when it comes down round him: the roof floors him (in a review run it came to
+    // rest on his head and he walked in place for half a minute: the world reported the hit and only people
+    // listened), and he gets up somewhere he fits and can walk away from. (A house's roof sits on its rooms' walls.)
+    let mut a = app(5);
+    let si =
+        a.world.structures.iter().position(|s| s.condemned && s.kind == crate::town::StructKind::Trailer && s.load.is_some()).expect("a condemned trailer");
+    let c = a.world.structures[si].center;
+    // on the floor in the middle (from 1.5 m up, under anything higher)
+    place(&mut a, Vec3::new(c.x, -1.5, c.z), 0.0);
+    let inside = a.player.pos;
+    // every wall gives way at once
+    for wi in 0..a.world.structures[si].walls.len() {
+        let wall = &mut a.world.structures[si].walls[wi].wall;
+        let mut reports: Vec<_> = (0..wall.panels.len()).map(|p| wall.damage(&mut a.world.physics, p, 1e9, Vec3::Y)).collect();
+        reports.push(wall.settle(&mut a.world.physics, true));
+        for r in reports {
+            a.world.absorb(si, wi, r);
+        }
+    }
+    let (mut floored, mut up_at) = (None, None);
+    for f in 0..(8 * 60) {
+        frames(&mut a, 1, &[], &[]);
+        if floored.is_none() && a.player.flop.is_some() {
+            floored = Some(f as f32 / 60.0);
+        }
+        if floored.is_some() && up_at.is_none() && a.player.flop.is_none() {
+            up_at = Some(f as f32 / 60.0);
+        }
+        // try to get up once down (any movement does)
+        if a.player.flop.is_some() && a.player.flop_t > 1.5 {
+            frames(&mut a, 1, &["KeyW"], &[]);
+        }
+    }
+    let fits = a.player.fits(&a.world, a.player.pos);
+    let roof_y = a.world.physics.pose(a.world.structures[si].load.as_ref().unwrap().body).0.y;
+    // then walk out: the best of four directions, 1.5 s each
+    let mut walked = 0.0f32;
+    for k in 0..4 {
+        let from = a.player.pos;
+        a.player.look_yaw = k as f32 * std::f32::consts::FRAC_PI_2;
+        frames(&mut a, 90, &["KeyW"], &[]);
+        walked = walked.max(Vec3::new(a.player.pos.x - from.x, 0.0, a.player.pos.z - from.z).length());
+    }
+    println!(
+        "trailer down: {} (roof now {roof_y:.1} m up); floored at {floored:?} s, up at {up_at:?} s, {:.1} m from where he stood, fits {fits}; walked {walked:.1} m",
+        a.world.structures[si].collapsed,
+        Vec3::new(a.player.pos.x - inside.x, 0.0, a.player.pos.z - inside.z).length()
+    );
+    assert!(a.world.structures[si].collapsed, "the roof should come down");
+    assert!(floored.is_some_and(|t| t < 2.0), "a roof landing on him should floor him ({floored:?})");
+    assert!(fits, "he should get up somewhere he fits");
+    assert!(walked > 2.0, "and walk away ({walked:.1} m)");
+}

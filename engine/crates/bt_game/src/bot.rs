@@ -12,7 +12,7 @@ use bt_engine::audio::{Bus, Command, Synth, spatial};
 use bt_engine::destruct::State;
 use bt_engine::physics::{DT, Quat, Vec3};
 use bt_engine::render::Renderer;
-use rapier3d::prelude::{Ball, Pose, QueryFilter, Ray};
+use rapier3d::prelude::{Ball, Capsule, Pose, QueryFilter, Ray};
 
 use crate::game::{App, RenderSync, Screen};
 use crate::input::RawInput;
@@ -660,9 +660,10 @@ pub fn main(args: &[String]) {
     brain.routes = routes;
     let mut anomalies: Vec<String> = Vec::new();
     let mut csv = String::from(
-        "t,sim_ms_avg,sim_ms_max,items,lights,bodies,awake,debris,particles,people,down,cops,px,py,pz,speed,grounded,clock,chaos,stars,effects,screen\n",
+        "t,sim_ms_avg,sim_ms_max,items,lights,bodies,awake,debris,particles,people,down,cops,px,py,pz,speed,grounded,clock,chaos,stars,effects,screen,player_ms,physics_ms,people_ms,rules_ms,scene_ms,ui_ms,plans,glyphs_new,ui_quads\n",
     );
     let mut sec = Second::default();
+    let mut atlas_v = 0u64;
     let mut all_ms: Vec<f32> = Vec::new();
     let mut t = 0.0f32;
     let mut next_row = 1.0f32;
@@ -901,11 +902,55 @@ pub fn main(args: &[String]) {
             anomalies.push(format!("t={t:.1}: player fell through the world at {p:?}"));
             app.new_run();
         }
-        if app.screen == Screen::Play && app.player.flop.is_none() && raw.held.contains("KeyW") && brain.goal != Goal::Fly {
+        // (a laced stash folds the player in half and the OBJECT trip turns him into a lamp: held still on purpose)
+        let held_still = {
+            let m = app.run.mods();
+            m.folded || m.object
+        };
+        if app.screen == Screen::Play && app.player.flop.is_none() && raw.held.contains("KeyW") && brain.goal != Goal::Fly && !held_still {
             if p.distance(last_pos) < 0.02 {
                 stuck_t += DT;
                 if stuck_t > 4.0 {
-                    anomalies.push(format!("t={t:.1}: player stuck 4 s at ({:.1}, {:.1}, {:.1}) going for {:?}", p.x, p.y, p.z, brain.goal));
+                    // what it was pushing on: how far the goal is, who it is, whether the feet were on something
+                    let gap = brain.target(&app).map(|g| format!("{:.1} m away", Vec3::new(g.x - p.x, 0.0, g.z - p.z).length())).unwrap_or_default();
+                    let who = match brain.goal {
+                        Goal::Person(i) => {
+                            app.people.list.get(i).map(|q| format!(" ({:?}, {:?}, {:.1} m up)", q.role, q.mode, q.pos.y - p.y)).unwrap_or_default()
+                        }
+                        _ => String::new(),
+                    };
+                    // and what the body is pressed against (a slightly fat capsule): town, props, rubble, walls
+                    let mut touching: Vec<String> = Vec::new();
+                    {
+                        use crate::player::{CENTER_Y, HALF_H, RADIUS};
+                        let w = &app.world;
+                        let pose = Pose::from_parts(p + Vec3::Y * CENTER_Y, Quat::IDENTITY);
+                        let filter = QueryFilter::default().exclude_rigid_body(app.player.body);
+                        for (h, c) in w.physics.world.intersect_shape(pose, &Capsule::new_y(HALF_H, RADIUS + 0.1), filter) {
+                            let body = w.physics.body_of(h);
+                            let what = match w.owners.get(&h) {
+                                Some(o) => format!("{o:?}"),
+                                None if body.is_some_and(|b| w.debris.iter().any(|d| d.body == b)) => "rubble".into(),
+                                None if c.parent().is_none_or(|b| w.physics.world.bodies[b].is_fixed()) => "town".into(),
+                                None => "other".into(),
+                            };
+                            let aabb = c.compute_aabb();
+                            touching.push(format!("{what} (top {:.2})", aabb.maxs.y));
+                        }
+                        if touching.is_empty() {
+                            touching.push("nothing".into());
+                        }
+                    }
+                    anomalies.push(format!(
+                        "t={t:.1}: player stuck 4 s at ({:.1}, {:.1}, {:.1}) going for {:?}{who} {gap}, grounded {}, holding {}; touching {}",
+                        p.x,
+                        p.y,
+                        p.z,
+                        brain.goal,
+                        app.player.grounded,
+                        app.player.held.is_some(),
+                        touching.join(", ")
+                    ));
                     stuck_t = -20.0;
                 }
             } else {
@@ -923,6 +968,8 @@ pub fn main(args: &[String]) {
         }
         if t >= next_row {
             next_row += 1.0;
+            let frames = sec.sim_ms.len().max(1) as f64;
+            let pf = std::mem::take(&mut app.prof);
             let avg = sec.sim_ms.iter().sum::<f32>() / sec.sim_ms.len().max(1) as f32;
             let max = sec.sim_ms.iter().cloned().fold(0.0, f32::max);
             sec.sim_ms.clear();
@@ -937,7 +984,7 @@ pub fn main(args: &[String]) {
             }
             let _ = writeln!(
                 csv,
-                "{t:.0},{avg:.2},{max:.2},{},{},{bodies},{awake},{},{},{people},{down},{cops},{:.1},{:.1},{:.1},{:.1},{},{:.1},{},{},{},{:?}",
+                "{t:.0},{avg:.2},{max:.2},{},{},{bodies},{awake},{},{},{people},{down},{cops},{:.1},{:.1},{:.1},{:.1},{},{:.1},{},{},{},{:?},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{}",
                 app.items.len(),
                 app.lights.len(),
                 app.world.debris.len(),
@@ -951,7 +998,21 @@ pub fn main(args: &[String]) {
                 app.run.points,
                 app.run.stars(),
                 app.run.effects.len(),
-                app.screen
+                app.screen,
+                pf.player / frames,
+                pf.physics / frames,
+                pf.people / frames,
+                (pf.tick - pf.player - pf.physics - pf.people) / frames,
+                pf.scene / frames,
+                pf.ui / frames,
+                std::mem::take(&mut app.people.plans),
+                {
+                    let v = app.ui.as_ref().map_or(0, |u| u.atlas().1);
+                    let n = v - atlas_v;
+                    atlas_v = v;
+                    n
+                },
+                app.ui.as_ref().map_or(0, |u| u.verts.len() / 6)
             );
         }
     }
@@ -1026,7 +1087,21 @@ pub fn main(args: &[String]) {
     let mut counted: Vec<(String, usize)> = Vec::new();
     for a in &anomalies {
         let key = a.split_once(": ").map(|x| x.1).unwrap_or(a).split(" at ").next().unwrap_or("").to_string();
-        let key: String = key.chars().filter(|c| !c.is_ascii_digit() && *c != '.').collect();
+        // numbers become N, so "stuck 4 s" and "slow frame 12.3 ms" group by kind
+        let mut k = String::new();
+        let mut in_num = false;
+        for c in key.chars() {
+            if c.is_ascii_digit() || (in_num && c == '.') {
+                if !in_num {
+                    k.push('N');
+                }
+                in_num = true;
+            } else {
+                in_num = false;
+                k.push(c);
+            }
+        }
+        let key = k;
         match counted.iter_mut().find(|(k, _)| *k == key) {
             Some((_, n)) => *n += 1,
             None => counted.push((key, 1)),

@@ -18,7 +18,7 @@ use crate::save::{PROFILE_KEY, Profile, SETTINGS_KEY, Store, load_json, save_jso
 use crate::settings::{Governor, Settings};
 use crate::sound::Sfx;
 use crate::town::{StructKind, rgb};
-use crate::world::{Ev, World};
+use crate::world::{Ev, Owner, World};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -38,6 +38,18 @@ pub enum Device {
     Keyboard,
     Pad,
     Touch,
+}
+
+/// Where the frame's time went, ms, summed since the last `take` (the review bot reads it once a second).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Prof {
+    pub player: f64,
+    pub physics: f64,
+    pub people: f64,
+    /// the whole fixed tick, including the three above
+    pub tick: f64,
+    pub scene: f64,
+    pub ui: f64,
 }
 
 /// A bystander phoning it in: when the timer runs out the heat lands, unless they get knocked down first.
@@ -105,7 +117,10 @@ pub struct App {
     pub run: Run,
     pub screen: Screen,
     pub back_to: Screen,
-    pub ui: Ui,
+    /// The interface: draw list, font and glyph atlas. Lent out with `Option::take` while the HUD or a menu draws
+    /// (they read the rest of the app), so it is never None between frames. (`mem::take` on a bare `Ui` built a
+    /// fresh one each frame to leave behind: the font parsed again and a 1 MB atlas allocated, about 0.5 ms.)
+    pub ui: Option<Ui>,
     pub touch: TouchPad,
     pub governor: Governor,
     pub sfx: Sfx,
@@ -141,6 +156,7 @@ pub struct App {
     heartbeat_t: f32,
     pub web: bool,
     pub touch_device: bool,
+    pub prof: Prof,
     settings_dirty: f32,
     pub view_proj: Mat4,
     pub screen_px: (f32, f32),
@@ -190,7 +206,7 @@ impl App {
             run: Run::new(seed, 0),
             screen,
             back_to: Screen::Title,
-            ui: Ui::new(),
+            ui: Some(Ui::new()),
             touch,
             governor: Governor::default(),
             sfx: Sfx::default(),
@@ -223,6 +239,7 @@ impl App {
             heartbeat_t: 0.0,
             web,
             touch_device,
+            prof: Prof::default(),
             settings_dirty: 0.0,
             view_proj: Mat4::IDENTITY,
             screen_px: (1280.0, 720.0),
@@ -375,10 +392,13 @@ impl App {
                 self.run.toast("You've played for an hour", "Stretch, drink some water, look at something far away.", 0x9ad0ff);
             }
         }
+        let t0 = bt_engine::clock::now();
         self.scene(dt);
         self.audio_frame();
+        let t1 = bt_engine::clock::now();
+        self.prof.scene += (t1 - t0) * 1000.0;
         // interface
-        let mut ui = std::mem::take(&mut self.ui);
+        let mut ui = self.ui.take().unwrap_or_default();
         ui.begin(w, h, dpr * self.settings.ui_scale);
         match self.screen {
             Screen::Play => {
@@ -388,7 +408,8 @@ impl App {
             }
             _ => menu::draw(&mut ui, self, &nav),
         }
-        self.ui = ui;
+        self.ui = Some(ui);
+        self.prof.ui += (bt_engine::clock::now() - t1) * 1000.0;
     }
 
     fn play(&mut self, dt: f32, ctl: &Controls) {
@@ -410,7 +431,9 @@ impl App {
         let mut steps = 0;
         while self.acc >= DT && steps < 4 {
             let c = self.latched;
+            let t0 = bt_engine::clock::now();
             self.tick(&c);
+            self.prof.tick += (bt_engine::clock::now() - t0) * 1000.0;
             let l = &mut self.latched;
             l.jump_pressed = false;
             l.tackle = false;
@@ -442,7 +465,10 @@ impl App {
         if mods.jugg {
             self.people.bust_immune = self.people.bust_immune.max(0.2);
         }
+        let t0 = bt_engine::clock::now();
         self.player.update(&mut self.world, &mut self.people, c, DT * ps, &mods);
+        let t1 = bt_engine::clock::now();
+        self.prof.player += (t1 - t0) * 1000.0;
         let mut movers = Vec::with_capacity(48);
         movers.push(self.player.pos);
         for p in &self.people.list {
@@ -451,6 +477,8 @@ impl App {
             }
         }
         self.world.step(ws, &movers);
+        let t2 = bt_engine::clock::now();
+        self.prof.physics += (t2 - t1) * 1000.0;
         let ground = self.world.ground_y(self.player.pos.x, self.player.pos.z, self.player.pos.y + 0.5);
         let high = self.player.airborne() && self.player.pos.y - ground > 3.0;
         self.people.target = self.player.center(&self.world) - Vec3::Y * 1.0;
@@ -458,7 +486,10 @@ impl App {
         self.people.target_hidden = mods.object;
         self.people.target_airborne = high;
         let cam = self.cam_eye;
+        self.people.cam_look = (self.camera.target - self.camera.eye).normalize_or_zero();
         self.people.update(&mut self.world, DT * ws, cam);
+        let t3 = bt_engine::clock::now();
+        self.prof.people += (t3 - t2) * 1000.0;
         // a blast in the open throws the player too, unless they're a juggernaut or hiding as an object
         if self.player.flop.is_none() && !mods.jugg && !mods.object {
             let chest = self.player.pos + Vec3::Y * 1.2;
@@ -466,6 +497,28 @@ impl App {
                 self.world.blasts.iter().filter_map(|&(at, r, pw)| self.world.blast_push(at, r, pw, chest)).max_by(|a, b| a.length().total_cmp(&b.length()));
             if let Some(v) = push {
                 self.player.start_flop(&mut self.world, self.player.vel + v, true);
+            }
+        }
+        // and so does a roof coming down on them, or rubble coming down hard: the same hits floor people. (Props
+        // don't count: one the player threw or tackled bouncing back would floor him for his own move.)
+        if self.player.flop.is_none() && !mods.jugg && !mods.object {
+            let w = &self.world;
+            let hit = w
+                .body_hits
+                .iter()
+                .filter(|h| h.who == Owner::Player && h.prop.is_none())
+                .filter_map(|h| {
+                    let roof = h.by_body.is_some_and(|b| w.structures.iter().any(|s| s.load.as_ref().is_some_and(|l| l.body == b)));
+                    let dv = h.impulse / 75.0;
+                    (roof || dv > 2.5).then(|| {
+                        let away = Vec3::new(self.player.pos.x - h.pos.x, 0.0, self.player.pos.z - h.pos.z).normalize_or_zero();
+                        let along = Vec3::new(h.vel.x, 0.0, h.vel.z) * 0.3;
+                        away * dv.clamp(2.5, 7.0) + along + Vec3::Y * 1.5
+                    })
+                })
+                .max_by(|a, b| a.length().total_cmp(&b.length()));
+            if let Some(v) = hit {
+                self.player.start_flop(&mut self.world, v, false);
             }
         }
         self.events(&mods);
@@ -1299,7 +1352,7 @@ impl App {
 
     /// The frame for the renderer.
     pub fn frame(&self) -> Frame<'_> {
-        Frame { camera: self.camera, items: &self.items, lights: &self.lights, post: self.post, ui: Some(&self.ui), time: self.time }
+        Frame { camera: self.camera, items: &self.items, lights: &self.lights, post: self.post, ui: self.ui.as_ref(), time: self.time }
     }
 
     /// Brings a renderer up to date with this frame: the static scenery when the town changed, the quality, the light.

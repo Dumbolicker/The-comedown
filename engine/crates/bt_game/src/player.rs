@@ -125,6 +125,10 @@ pub struct Player {
     pub zoom: f32,
     pub glitch_t: f32,
     pub frozen_t: f32,
+    /// Seconds spent pushing to move while caught inside something (a roof came down on him, rubble settled into
+    /// him): the controller can't climb out of an overlap, so after a second he's eased out to the nearest spot he
+    /// fits.
+    pub pinned_t: f32,
     pub fold_t: f32,
     pub object_kind: PropKind,
     pub look: Look,
@@ -228,6 +232,7 @@ impl Player {
             zoom: 4.4,
             glitch_t: 0.0,
             frozen_t: 0.0,
+            pinned_t: 0.0,
             fold_t: 0.0,
             object_kind: PropKind::Armchair,
             look: outfit_look(outfit),
@@ -516,6 +521,22 @@ impl Player {
             self.vel = Vec3::ZERO;
         }
         let moved = Vec3::new(mv.translation.x, 0.0, mv.translation.z).length();
+        // pinned: pushing to move, going nowhere, and overlapping something (not just standing against a wall)
+        let wanted = Vec3::new(delta.x, 0.0, delta.z).length();
+        if wanted > 1.5 * dt && moved < wanted * 0.1 && !frozen {
+            self.pinned_t += dt;
+            if self.pinned_t > 1.0 && !self.fits(world, self.pos) {
+                let dir = Vec3::new(delta.x, 0.0, delta.z).normalize_or_zero();
+                if let Some(at) = self.free_spot(world, self.pos, dir) {
+                    self.pos = at;
+                    self.vel = Vec3::ZERO;
+                    world.physics.world.bodies[self.body].set_translation(self.pos + Vec3::Y * CENTER_Y, true);
+                }
+                self.pinned_t = 0.0;
+            }
+        } else {
+            self.pinned_t = 0.0;
+        }
         if self.grounded {
             self.distance += moved;
         }
@@ -792,6 +813,46 @@ impl Player {
         self.events.push(PlEv::Flop);
     }
 
+    /// Whether the player's body fits standing at `feet`: overlapping nothing solid (the held prop aside). A touch
+    /// slimmer than the real capsule, as the controller keeps a small gap to whatever it stands against.
+    pub fn fits(&self, world: &World, feet: Vec3) -> bool {
+        let pose = Pose::from_parts(feet + Vec3::Y * CENTER_Y, Quat::IDENTITY);
+        let mut filter = QueryFilter::default().groups(groups(G_PLAYER, G_WORLD | G_PROP)).exclude_rigid_body(self.body);
+        if let Some(pi) = self.held {
+            filter = filter.exclude_rigid_body(world.props[pi].body);
+        }
+        world.physics.world.intersect_shape(pose, &Capsule::new_y(HALF_H, RADIUS - 0.03), filter).next().is_none()
+    }
+
+    /// The nearest spot within 4 m of `from` where the player fits, on the ground (or the floor) there, leaning
+    /// toward `prefer` among spots equally near. None when there's nowhere.
+    pub fn free_spot(&self, world: &World, from: Vec3, prefer: Vec3) -> Option<Vec3> {
+        if self.fits(world, from) {
+            return Some(from);
+        }
+        for ring in 1..=10 {
+            let r = ring as f32 * 0.4;
+            let mut best: Option<(Vec3, f32)> = None;
+            for k in 0..16 {
+                let a = k as f32 * TAU / 16.0;
+                let d = Vec3::new(a.sin(), 0.0, a.cos());
+                let (x, z) = (from.x + d.x * r, from.z + d.z * r);
+                let at = Vec3::new(x, world.ground_y(x, z, from.y + 1.2) + 0.02, z);
+                if (at.y - from.y).abs() > 1.5 || !self.fits(world, at) {
+                    continue;
+                }
+                let score = -d.dot(prefer);
+                if best.is_none_or(|b| score < b.1) {
+                    best = Some((at, score));
+                }
+            }
+            if let Some((at, _)) = best {
+                return Some(at);
+            }
+        }
+        None
+    }
+
     pub fn get_up(&mut self, world: &mut World) {
         let Some(r) = self.flop.take() else { return };
         let c = r.center(&world.physics);
@@ -801,6 +862,10 @@ impl Player {
         r.despawn(&mut world.physics);
         let y = world.ground_y(c.x, c.z, c.y + 0.6);
         self.pos = Vec3::new(c.x, y + 0.02, c.z);
+        // not inside whatever the body came to rest against (under a fallen roof, say)
+        if let Some(at) = self.free_spot(world, self.pos, Vec3::ZERO) {
+            self.pos = at;
+        }
         self.vel = Vec3::ZERO;
         self.grounded = true;
         self.fall_from = self.pos.y;

@@ -68,6 +68,8 @@ pub struct Prop {
     /// Where the player threw it from, while it's still flying.
     pub thrown_from: Option<Vec3>,
     pub flipped: bool,
+    /// Nav-grid cells this prop blocks while it rests (cars only): people route round a parked or wrecked car.
+    pub nav_cells: Vec<u32>,
 }
 
 pub struct WallRt {
@@ -198,6 +200,7 @@ pub struct World {
     condemned_interiors: HashSet<usize>,
     pub rng: Rng,
     pub time: f32,
+    nav_tick: u32,
     spread_t: f32,
     /// Rigid bodies whose hits never damage condemned walls (the player's own body and flop).
     pub wall_immune: HashSet<RigidBodyHandle>,
@@ -220,6 +223,24 @@ fn metal(kind: PropKind) -> bool {
 
 fn darker(c: [f32; 4], k: f32) -> [f32; 4] {
     [c[0] * k, c[1] * k, c[2] * k, c[3]]
+}
+
+/// A see-through puff with a soft edge, for smoke and fire. One blended ball (drawn both faces, unculled) goes
+/// from clear to its full opacity right at its outline, so a cloud of them reads as glass marbles; this draws a
+/// dense core and three wider, fainter shells instead. Each layer's alpha is `1 - (1 - a)^w` with the weights summing
+/// to 1, so the middle is exactly as opaque as one ball of alpha `a` while the rim fades to about a seventh of it.
+/// `seed` (any number that differs per puff) turns and squashes each one a little, so no two are perfect spheres.
+fn soft_puff(items: &mut Vec<DrawItem>, pos: Vec3, size: f32, squash: f32, color: [f32; 4], glow: f32, seed: f32) {
+    if color[3] <= 0.004 || size <= 0.0 {
+        return;
+    }
+    let rot = Quat::from_rotation_y(seed * 37.0) * Quat::from_rotation_x((seed * 11.0).sin() * 0.3);
+    let base = Vec3::new(1.0 + 0.12 * (seed * 13.0).sin(), squash, 1.0 - 0.1 * (seed * 7.0).cos()) * (size * 0.92);
+    let clear = 1.0 - color[3].min(0.999);
+    for (k, w) in [(0.5, 0.36), (0.72, 0.28), (0.94, 0.21), (1.15, 0.15)] {
+        let a = 1.0 - clear.powf(w);
+        items.push(DrawItem::new(Shape::Ball, pos, rot, base * k, [color[0], color[1], color[2], a]).glow(glow));
+    }
 }
 
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
@@ -298,6 +319,7 @@ impl World {
                 held: false,
                 thrown_from: None,
                 flipped: false,
+                nav_cells: Vec::new(),
             });
         }
 
@@ -415,6 +437,7 @@ impl World {
             condemned_interiors,
             rng: Rng::new(seed ^ 0x5eed),
             time: 0.0,
+            nav_tick: 0,
             spread_t: 0.0,
             wall_immune: HashSet::new(),
             stats: WorldStats::default(),
@@ -530,10 +553,64 @@ impl World {
             self.after_physics(dt);
         }
         self.update_doors(dt, movers);
+        self.update_nav_obstacles();
         self.update_loads();
         self.update_fire(dt);
         self.update_particles(dt);
         self.cap_debris();
+    }
+
+    /// Cars that have come to rest are stamped into the nav grid, so people route round them (the grid is built
+    /// from the fixed town, and a person's controller can't push a 1.2 t car); one that's moving again is lifted.
+    /// Resting is "barely moving", not the physics engine's sleep: people pressing on a car keep it awake.
+    /// Four times a second is plenty.
+    fn update_nav_obstacles(&mut self) {
+        self.nav_tick = self.nav_tick.wrapping_add(1);
+        if !self.nav_tick.is_multiple_of(15) {
+            return;
+        }
+        for i in 0..self.props.len() {
+            let p = &self.props[i];
+            let d = &self.defs[p.def];
+            if d.mass < 300.0 {
+                continue;
+            }
+            let stamped = !p.nav_cells.is_empty();
+            // stamp under 0.2 m/s, lift over 0.6 m/s (so a car rocking on its springs doesn't flicker)
+            let resting = !p.gone
+                && !p.held
+                && self.physics.world.bodies.get(p.body).is_some_and(|b| {
+                    let (v, w) = (b.linvel().length(), b.angvel().length());
+                    if stamped { v < 0.6 && w < 0.8 } else { v < 0.2 && w < 0.3 }
+                });
+            if resting == stamped {
+                continue;
+            }
+            if resting {
+                // the footprint on the ground of the turned box: its own x axis laid flat, and the box's corners
+                // measured along that and across it (so a car on its side or roof stamps what it really covers)
+                let (pos, rot) = self.physics.pose(p.body);
+                let h = match d.collider {
+                    crate::props::Collider::Cuboid(h) => h,
+                    crate::props::Collider::Cylinder(hh, r) => Vec3::new(r, hh, r),
+                };
+                let ax = rot * Vec3::X;
+                let ax = Vec3::new(ax.x, 0.0, ax.z).normalize_or(Vec3::X);
+                let az = Vec3::new(-ax.z, 0.0, ax.x);
+                let (mut hu, mut hv) = (0.0f32, 0.0f32);
+                for k in 0..8 {
+                    let corner =
+                        rot * (h * Vec3::new(if k & 1 == 0 { -1.0 } else { 1.0 }, if k & 2 == 0 { -1.0 } else { 1.0 }, if k & 4 == 0 { -1.0 } else { 1.0 }));
+                    hu = hu.max(corner.dot(ax).abs());
+                    hv = hv.max(corner.dot(az).abs());
+                }
+                let yaw = (-ax.z).atan2(ax.x);
+                self.props[i].nav_cells = self.nav.stamp_obstacle((pos.x, pos.z), (hu, hv), yaw, 0.3);
+            } else {
+                let cells = std::mem::take(&mut self.props[i].nav_cells);
+                self.nav.lift_obstacle(&cells);
+            }
+        }
     }
 
     fn after_physics(&mut self, dt: f32) {
@@ -697,7 +774,7 @@ impl World {
     }
 
     /// Turns a wall report into events, rubble and dust.
-    fn absorb(&mut self, si: usize, wi: usize, r: Report) {
+    pub(crate) fn absorb(&mut self, si: usize, wi: usize, r: Report) {
         let (color, pattern) = (self.structures[si].walls[wi].color, self.structures[si].walls[wi].pattern);
         for &pi in &r.broken {
             let p = &self.structures[si].walls[wi].wall.panels[pi];
@@ -1079,7 +1156,7 @@ impl World {
             let a = k as f32 / 28.0 * std::f32::consts::TAU + self.rng.range(-0.1, 0.1);
             let dir = Vec3::new(a.sin(), 0.0, a.cos());
             let vel = dir * self.rng.range(10.0, 16.0) + Vec3::Y * 0.6;
-            self.particle(Particle { pos: ground + dir * 0.8, vel, life: 1.8, max: 1.8, size: 1.1, color: [0.6, 0.56, 0.5, 0.5], kind: PKind::Dust });
+            self.particle(Particle { pos: ground + dir * 0.8, vel, life: 1.8, max: 1.8, size: 1.3, color: [0.46, 0.42, 0.36, 0.5], kind: PKind::Dust });
         }
         for _ in 0..24 {
             let v = Vec3::new(self.rng.range(-12.0, 12.0), self.rng.range(2.0, 12.0), self.rng.range(-12.0, 12.0));
@@ -1290,11 +1367,19 @@ impl World {
         for p in &self.particles {
             let t = 1.0 - p.life / p.max;
             match p.kind {
-                PKind::Dust | PKind::Smoke => {
+                PKind::Dust => {
+                    // a low, soft cloud: flattened, thinning fast, and only half shaded so it doesn't read as a row
+                    // of lit balls
+                    let s = p.size * (0.6 + 1.8 * t);
+                    let mut c = p.color;
+                    c[3] *= (1.0 - t) * (1.0 - t);
+                    soft_puff(items, p.pos, s, 0.55, c, 0.3, p.max * 17.0 + p.size);
+                }
+                PKind::Smoke => {
                     let s = p.size * (0.6 + 1.4 * t);
                     let mut c = p.color;
                     c[3] *= 1.0 - t;
-                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), c));
+                    soft_puff(items, p.pos, s, 0.9, c, 0.3, p.max * 17.0 + p.size);
                 }
                 PKind::Flame => {
                     let s = p.size * (1.0 - 0.7 * t);
@@ -1319,14 +1404,14 @@ impl World {
                     };
                     let a = if t < FIREBALL_HOT { 0.92 } else { 0.92 * (1.0 - (t - FIREBALL_HOT) / (1.0 - FIREBALL_HOT)) };
                     let glow = (1.0 - 0.8 * t).max(0.2);
-                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::new(s, s * 0.9, s), [c[0], c[1], c[2], a]).glow(glow));
+                    soft_puff(items, p.pos, s, 0.9, [c[0], c[1], c[2], a], glow, p.max * 17.0 + p.size);
                 }
                 PKind::Soot => {
                     // comes in as the fireball cools (from about 0.55 s), then thins as it rises and spreads
                     let s = p.size * (0.5 + 1.2 * t);
                     let fade_in = ((p.max - p.life - 0.55) / 0.55).clamp(0.0, 1.0);
                     let a = p.color[3] * fade_in * ((1.0 - t) / 0.85).min(1.0);
-                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), [p.color[0], p.color[1], p.color[2], a]));
+                    soft_puff(items, p.pos, s, 0.85, [p.color[0], p.color[1], p.color[2], a], 0.3, p.max * 17.0 + p.size);
                 }
                 PKind::Spark => {
                     items.push(DrawItem::cuboid(p.pos, Vec3::splat(p.size), p.color).glow(1.0));

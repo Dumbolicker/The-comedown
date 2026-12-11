@@ -88,6 +88,12 @@ pub struct Person {
     pub path: Vec<(f32, f32)>,
     pub path_i: usize,
     pub repath: f32,
+    /// The path is one leg of a longer trip (the search ran out of budget): plan the next leg at its end.
+    pub leg: bool,
+    /// Seconds spent walking into something (a car the grid doesn't know about yet, a crowd, a ragdoll).
+    pub blocked_t: f32,
+    /// A sidestep round whatever blocked them: direction and seconds left.
+    pub detour: Option<(Vec3, f32)>,
     pub phase: f32,
     pub say: Option<(String, f32)>,
     pub knocks: u32,
@@ -140,6 +146,10 @@ pub struct People {
     pub target_hidden: bool,
     pub target_airborne: bool,
     pub bust_immune: f32,
+    /// Nav-grid searches run since the review bot last read it (a cost counter).
+    pub plans: u32,
+    /// Where the camera points (unit vector; zero when unknown), so cops can sign off out of the picture.
+    pub cam_look: Vec3,
     pub cop_speed: f32,
     tick: u32,
 }
@@ -198,6 +208,8 @@ impl People {
             target_hidden: false,
             target_airborne: false,
             bust_immune: 0.0,
+            plans: 0,
+            cam_look: Vec3::ZERO,
             cop_speed: 5.0,
             tick: 0,
         };
@@ -256,6 +268,9 @@ impl People {
             path: Vec::new(),
             path_i: 0,
             repath: 0.0,
+            leg: false,
+            blocked_t: 0.0,
+            detour: None,
             phase: self.rng.range(0.0, TAU),
             say: None,
             knocks: 0,
@@ -401,6 +416,7 @@ impl People {
             p.mode = Mode::Chase;
             p.home = None;
             p.path.clear();
+            p.repath = 0.0;
         } else if cops < self.cops_wanted {
             // the spawn farthest from the camera but within 70 m of the player
             let target = self.target;
@@ -418,11 +434,19 @@ impl People {
                 self.list[i].say = Some((line, 2.0));
             }
         } else if cops > self.cops_wanted {
-            // extra cops give up and walk off to the patrol point farthest from the player
+            // extra cops give up and walk off: to the nearest patrol point that takes them away from the player and
+            // past 45 m (out of the way, and soon out of sight), or failing that the one farthest from him
             let target = self.target;
-            let dest = world.town.cop_spawns.iter().copied().max_by(|a, b| a.distance(target).total_cmp(&b.distance(target)));
             let line = self.rng.pick(&LINES_OFF).to_string();
             if let Some(p) = self.list.iter_mut().find(|p| on_duty(p) && p.down.is_none()) {
+                let (pos, spawns) = (p.pos, &world.town.cop_spawns);
+                let off = 45.0f32.max(pos.distance(target));
+                let dest = spawns
+                    .iter()
+                    .filter(|s| s.distance(target) > off)
+                    .min_by(|a, b| a.distance(pos).total_cmp(&b.distance(pos)))
+                    .or_else(|| spawns.iter().max_by(|a, b| a.distance(target).total_cmp(&b.distance(target))))
+                    .copied();
                 p.mode = Mode::OffDuty;
                 p.home = Some(dest.unwrap_or(p.pos));
                 p.path.clear();
@@ -430,8 +454,11 @@ impl People {
                 p.say = Some((line, 2.0));
             }
         }
-        // they sign off where the camera can't see it happen: past the draw distance, or out of its line of sight
-        // (at the patrol point, or well away from the player)
+        // they sign off where the camera can't see it happen: past the draw distance, or (at the patrol point, or
+        // well away from the player) out of its line of sight or out of the picture. Out of the picture is over 65°
+        // off where the camera points: the corners of a 70° view are 55° off at 16:9 and 62° at 21:9.
+        let look = self.cam_look;
+        let target = self.target;
         for i in 0..self.list.len() {
             let p = &self.list[i];
             if p.role != Role::Cop || p.gone || p.mode != Mode::OffDuty || p.down.is_some() {
@@ -439,12 +466,31 @@ impl People {
             }
             let d = p.pos.distance(cam);
             let there = p.home.is_none_or(|h| Vec3::new(h.x - p.pos.x, 0.0, h.z - p.pos.z).length() < 2.0);
-            let unseen = || !world.clear_line(cam, p.pos + Vec3::Y * 1.0) && !world.clear_line(cam, p.pos + Vec3::Y * 1.8);
+            let off_screen = look != Vec3::ZERO && (p.pos + Vec3::Y * 1.2 - cam).normalize_or_zero().dot(look) < 0.42;
+            let unseen = || off_screen || (!world.clear_line(cam, p.pos + Vec3::Y * 1.0) && !world.clear_line(cam, p.pos + Vec3::Y * 1.8));
             if d > crate::world::DRAW_DISTANCE || ((there || d > 35.0) && unseen()) {
                 let p = &mut self.list[i];
                 p.gone = true;
                 if let Some(c) = world.physics.world.colliders.get_mut(p.collider) {
                     c.set_enabled(false);
+                }
+            } else if there {
+                // made it, but in plain view: keep walking, to the nearest patrol point at least 10 m farther from the
+                // player (so it never doubles back)
+                let here = p.pos.distance(target);
+                let pos = p.pos;
+                let next = world
+                    .town
+                    .cop_spawns
+                    .iter()
+                    .filter(|s| s.distance(target) > here + 10.0)
+                    .min_by(|a, b| a.distance(pos).total_cmp(&b.distance(pos)))
+                    .copied();
+                if let Some(n) = next {
+                    let p = &mut self.list[i];
+                    p.home = Some(n);
+                    p.path.clear();
+                    p.repath = 0.0;
                 }
             }
         }
@@ -527,7 +573,26 @@ impl People {
             } else {
                 continue;
             };
-            let desired = self.steer(world, i, step_dt);
+            let mut desired = self.steer(world, i, step_dt);
+            // walked into something for over half a second: step aside, half forward and the freer way round, for
+            // most of a second, then plan again from there
+            let p = &mut self.list[i];
+            if let Some((dir, t)) = &mut p.detour {
+                *t -= step_dt;
+                desired = *dir * desired.length().max(1.4);
+                if *t <= 0.0 {
+                    p.detour = None;
+                    p.repath = 0.0;
+                }
+            } else if p.blocked_t > 0.6 && desired.length() > 0.3 {
+                let fwd = Vec3::new(desired.x, 0.0, desired.z).normalize_or_zero();
+                let left = Vec3::new(fwd.z, 0.0, -fwd.x);
+                let knee = p.pos + Vec3::Y * 0.5;
+                let room = |d: Vec3| world.ray(knee, d, 2.0, Some(p.body)).map_or(2.0, |h| h.0);
+                let side = if room(left) >= room(-left) { left } else { -left };
+                p.detour = Some(((side * 0.85 + fwd * 0.5).normalize_or_zero(), 0.8));
+                p.blocked_t = 0.0;
+            }
             self.move_person(world, &kcc, i, desired, step_dt, near);
         }
         self.update_drone(world, dt);
@@ -605,7 +670,8 @@ impl People {
             }
             Mode::Leave => {
                 // out through the door to the nearest sidewalk corner, then walk like anyone else
-                if p.path.is_empty() || p.repath <= 0.0 {
+                p.repath -= dt;
+                if p.repath <= 0.0 || (p.leg && p.path_i >= p.path.len() && p.repath < 3.5) {
                     let pos = p.pos;
                     let mut best: Option<(usize, usize, f32)> = None;
                     for (ri, ring) in world.town.rings.iter().enumerate() {
@@ -620,16 +686,16 @@ impl People {
                         let goal = world.town.rings[ri][k];
                         p.ring = ri;
                         p.wp = k;
-                        if let Some(path) = world.nav.find_path((pos.x, pos.z), (goal.x, goal.z), 6000) {
-                            p.path = path;
-                            p.path_i = 0;
-                        }
+                        self.plans += 1;
+                        let route = world.nav.find_path_toward((pos.x, pos.z), (goal.x, goal.z), 6000);
+                        p.leg = matches!(route, Some((_, false)));
+                        p.path = route.map(|r| r.0).unwrap_or_default();
+                        p.path_i = 0;
                     }
                     p.repath = 4.0;
                 }
-                p.repath -= dt;
                 want = follow(p, 1.9);
-                if p.path_i >= p.path.len() && !p.path.is_empty() {
+                if p.path_i >= p.path.len() && !p.path.is_empty() && !p.leg {
                     p.role = Role::Walker;
                     p.home = None;
                     p.mode = Mode::Walk;
@@ -640,9 +706,14 @@ impl People {
                 // a walk back, not a run
                 let goal = p.home.unwrap_or(p.pos);
                 p.repath -= dt;
-                if p.path.is_empty() || p.repath <= 0.0 {
+                // a long walk comes in legs: the search's budget covers a few blocks, the next leg is planned at
+                // the end of this one (never sooner than half a second, so a dead end can't plan every tick)
+                if p.repath <= 0.0 || (p.leg && p.path_i >= p.path.len() && p.repath < 3.5) {
                     let pos = p.pos;
-                    p.path = world.nav.find_path((pos.x, pos.z), (goal.x, goal.z), 9000).unwrap_or_default();
+                    self.plans += 1;
+                    let route = world.nav.find_path_toward((pos.x, pos.z), (goal.x, goal.z), 9000);
+                    p.leg = matches!(route, Some((_, false)));
+                    p.path = route.map(|r| r.0).unwrap_or_default();
                     p.path_i = 0;
                     p.repath = 4.0;
                 }
@@ -664,13 +735,19 @@ impl People {
                 } else if d < 12.0 && world.clear_line(p.pos + Vec3::Y * 1.5, goal + Vec3::Y * 1.0) {
                     want = flat.normalize_or_zero() * speed;
                     p.path.clear();
+                    // plan the moment he's out of sight again
+                    p.repath = 0.0;
                 } else {
                     p.repath -= dt;
-                    if p.path.is_empty() || p.repath <= 0.0 {
+                    if p.repath <= 0.0 || (p.leg && p.path_i >= p.path.len() && p.repath < 0.3) {
                         let pos = p.pos;
-                        p.path = world.nav.find_path((pos.x, pos.z), (goal.x, goal.z), 9000).unwrap_or_default();
+                        self.plans += 1;
+                        let route = world.nav.find_path_toward((pos.x, pos.z), (goal.x, goal.z), 9000);
+                        // no route at all (he's on a roof, say): run straight at him for a while before trying again
+                        p.repath = if route.is_some() { 0.6 + self.rng.range(0.0, 0.4) } else { 1.2 + self.rng.range(0.0, 0.4) };
+                        p.leg = matches!(route, Some((_, false)));
+                        p.path = route.map(|r| r.0).unwrap_or_default();
                         p.path_i = 0;
-                        p.repath = 0.6 + self.rng.range(0.0, 0.4);
                     }
                     want = follow(p, speed);
                     if p.path.is_empty() {
@@ -722,6 +799,11 @@ impl People {
             // blocked: slow down so the gait matches
             if dt > 0.0 {
                 let real = Vec3::new(delta.x, 0.0, delta.z) / dt;
+                if want.length() > 0.3 && real.length() < want.length() * 0.35 {
+                    p.blocked_t += dt;
+                } else {
+                    p.blocked_t = (p.blocked_t - dt).max(0.0);
+                }
                 if real.length() < flat_speed * 0.5 {
                     p.vel *= 0.8;
                     // stuck walkers turn around

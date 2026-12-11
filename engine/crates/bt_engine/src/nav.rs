@@ -15,6 +15,9 @@ pub struct NavGrid {
     pub w: usize,
     pub h: usize,
     blocked: Vec<bool>,
+    /// Movable obstacles stamped over the fixed map (a parked or wrecked car): a count per cell, so overlapping
+    /// stamps lift independently.
+    moved: Vec<u8>,
     // search scratch, reused between searches (generation stamps avoid clearing)
     stamp: Vec<u32>,
     closed: Vec<u32>,
@@ -64,6 +67,7 @@ impl NavGrid {
             w,
             h,
             blocked: vec![false; n],
+            moved: vec![0; n],
             stamp: vec![0; n],
             closed: vec![0; n],
             g: vec![0.0; n],
@@ -84,7 +88,42 @@ impl NavGrid {
     }
 
     pub fn is_free(&self, cx: usize, cz: usize) -> bool {
-        cx < self.w && cz < self.h && !self.blocked[cz * self.w + cx]
+        cx < self.w && cz < self.h && !self.blocked[cz * self.w + cx] && self.moved[cz * self.w + cx] == 0
+    }
+
+    /// Blocks a movable obstacle's footprint until `lift_obstacle` gets back the cells this returns: a rectangle with
+    /// half sizes `half` (along its own x and z) turned by `yaw` about the y axis (as `Quat::from_rotation_y(yaw)`
+    /// turns it), grown by `inflate`. Cells whose centres fall inside are blocked.
+    pub fn stamp_obstacle(&mut self, center: (f32, f32), half: (f32, f32), yaw: f32, inflate: f32) -> Vec<u32> {
+        let (s, c) = yaw.sin_cos();
+        let (hx, hz) = (half.0 + inflate, half.1 + inflate);
+        let r = (hx * hx + hz * hz).sqrt();
+        let lo = |v: f32, o: f32| (((v - r - o) / self.cell).floor().max(0.0)) as usize;
+        let hi = |v: f32, o: f32, n: usize| ((((v + r - o) / self.cell).ceil().max(0.0)) as usize).min(n);
+        let mut out = Vec::new();
+        for cz in lo(center.1, self.z0)..hi(center.1, self.z0, self.h) {
+            for cx in lo(center.0, self.x0)..hi(center.0, self.x0, self.w) {
+                let (px, pz) = self.center(cx, cz);
+                let (dx, dz) = (px - center.0, pz - center.1);
+                // into the rectangle's own frame (its x axis is (cos, -sin) on the ground)
+                let (lx, lz) = (dx * c - dz * s, dx * s + dz * c);
+                if lx.abs() <= hx && lz.abs() <= hz {
+                    let i = cz * self.w + cx;
+                    self.moved[i] = self.moved[i].saturating_add(1);
+                    out.push(i as u32);
+                }
+            }
+        }
+        out
+    }
+
+    /// Takes back a `stamp_obstacle`.
+    pub fn lift_obstacle(&mut self, cells: &[u32]) {
+        for &i in cells {
+            if let Some(m) = self.moved.get_mut(i as usize) {
+                *m = m.saturating_sub(1);
+            }
+        }
     }
 
     pub fn free_at(&self, x: f32, z: f32) -> bool {
@@ -163,6 +202,18 @@ impl NavGrid {
     /// The shortest path from `from` to `to` as world (x, z) waypoints, ending at `to` (or the free cell nearest it).
     /// `max_expand` caps the work; None when there's no route within it.
     pub fn find_path(&mut self, from: (f32, f32), to: (f32, f32), max_expand: usize) -> Option<Vec<(f32, f32)>> {
+        self.search(from, to, max_expand, false).map(|(p, _)| p)
+    }
+
+    /// Like `find_path`, but when the search runs out of `max_expand` (a long trip across town, or a goal that
+    /// can't be reached) it returns the route to the explored cell nearest the goal, so a walker makes headway
+    /// along real streets and plans again from there instead of walking into a wall. The flag is true when the
+    /// route reaches the goal. None only when there's no free cell at either end, or no headway at all.
+    pub fn find_path_toward(&mut self, from: (f32, f32), to: (f32, f32), max_expand: usize) -> Option<(Vec<(f32, f32)>, bool)> {
+        self.search(from, to, max_expand, true)
+    }
+
+    fn search(&mut self, from: (f32, f32), to: (f32, f32), max_expand: usize, partial: bool) -> Option<(Vec<(f32, f32)>, bool)> {
         let start = self.nearest_free(from.0, from.1, 4)?;
         let goal = self.nearest_free(to.0, to.1, 6)?;
         let w = self.w;
@@ -182,6 +233,8 @@ impl NavGrid {
         open.push(Open { f: heuristic(si), idx: si });
         let mut expanded = 0;
         let mut found = si == gi;
+        // the closed cell nearest the goal, for a partial route
+        let mut best = (heuristic(si), si);
         while let Some(Open { idx: cur, .. }) = open.pop() {
             if self.closed[cur as usize] == mark {
                 continue;
@@ -190,6 +243,10 @@ impl NavGrid {
             if cur == gi {
                 found = true;
                 break;
+            }
+            let hc = heuristic(cur);
+            if hc < best.0 {
+                best = (hc, cur);
             }
             expanded += 1;
             if expanded > max_expand {
@@ -220,11 +277,15 @@ impl NavGrid {
             }
         }
         self.last_expanded = expanded;
-        if !found {
+        let end = if found {
+            gi
+        } else if partial && best.1 != si {
+            best.1
+        } else {
             return None;
-        }
-        let mut cells = vec![gi];
-        let mut c = gi;
+        };
+        let mut cells = vec![end];
+        let mut c = end;
         while c != si {
             c = self.parent[c as usize];
             cells.push(c);
@@ -232,7 +293,7 @@ impl NavGrid {
         cells.reverse();
         let mut pts: Vec<(f32, f32)> = cells.iter().map(|&i| self.center(i as usize % w, i as usize / w)).collect();
         if let Some(last) = pts.last_mut() {
-            if self.free_at(to.0, to.1) {
+            if found && self.free_at(to.0, to.1) {
                 *last = to;
             }
         }
@@ -252,7 +313,7 @@ impl NavGrid {
             anchor = i;
             i += 1;
         }
-        Some(out)
+        Some((out, found))
     }
 }
 
@@ -304,6 +365,59 @@ mod tests {
         // a sealed room has no route
         g.block_rect(-0.5, -4.5, 0.5, -3.5, 0.0);
         assert!(g.find_path((0.0, -12.0), (0.0, 1.0), 20_000).is_none());
+    }
+
+    #[test]
+    fn out_of_budget_still_makes_headway() {
+        let mut g = house_grid();
+        // a budget too small to get around the house: no full route, but a partial one toward the goal
+        assert!(g.find_path((0.0, 12.0), (0.0, -12.0), 150).is_none());
+        let (p, done) = g.find_path_toward((0.0, 12.0), (0.0, -12.0), 150).expect("headway");
+        let end = *p.last().unwrap();
+        let left = ((end.0).powi(2) + (end.1 + 12.0).powi(2)).sqrt();
+        println!("partial route: {} waypoints, ends at ({:.1}, {:.1}), {left:.1} m from the goal (start was 24 m)", p.len(), end.0, end.1);
+        assert!(!done);
+        assert!(left < 23.0, "no headway: {left}");
+        for w in p.windows(2) {
+            assert!(g.line_free(w[0], w[1]), "segment {w:?} crosses a wall");
+        }
+        // with the budget, the same call is the full route
+        let (full, done) = g.find_path_toward((0.0, 12.0), (0.0, -12.0), 20_000).unwrap();
+        assert!(done);
+        assert_eq!(full, g.find_path((0.0, 12.0), (0.0, -12.0), 20_000).unwrap());
+        // a sealed room: the route ends outside, at the wall nearest the goal (the north wall, 3 m from it), not nowhere
+        g.block_rect(-0.5, -4.5, 0.5, -3.5, 0.0);
+        let (p, done) = g.find_path_toward((0.0, -12.0), (0.0, 1.0), 20_000).expect("to the wall");
+        let end = *p.last().unwrap();
+        let left = ((end.0).powi(2) + (end.1 - 1.0).powi(2)).sqrt();
+        println!("sealed room: ends at ({:.1}, {:.1}), {left:.1} m from the goal", end.0, end.1);
+        assert!(!done);
+        assert!(end.1 > 4.0 && left < 4.5, "ends at {end:?}");
+    }
+
+    #[test]
+    fn a_parked_car_is_walked_round_until_it_moves() {
+        let mut g = NavGrid::new(-20.0, -20.0, 20.0, 20.0, 0.5);
+        let straight = g.find_path((-6.0, 0.0), (6.0, 0.0), 20_000).unwrap();
+        assert_eq!(straight.len(), 2, "open ground is one straight line");
+        // a 4.4 x 1.84 m car across the way, turned 90 degrees (so it's long along z)
+        let cells = g.stamp_obstacle((0.0, 0.0), (2.2, 0.92), std::f32::consts::FRAC_PI_2, 0.3);
+        assert!(!g.free_at(0.0, 2.0) && !g.free_at(0.0, -2.0), "the car's length lies along z");
+        assert!(g.free_at(1.6, 0.0) && g.free_at(-1.6, 0.0), "and it's narrow along x");
+        let round = g.find_path((-6.0, 0.0), (6.0, 0.0), 20_000).unwrap();
+        for w in round.windows(2) {
+            assert!(g.line_free(w[0], w[1]), "segment {w:?} goes through the car");
+        }
+        let len = path_length(&round);
+        println!("round the car: {len:.1} m in {} waypoints ({} cells stamped)", round.len(), cells.len());
+        assert!(len > 12.5 && len < 16.0, "length {len}");
+        // the same cells stamped twice need lifting twice
+        let again = g.stamp_obstacle((0.0, 0.0), (2.2, 0.92), std::f32::consts::FRAC_PI_2, 0.3);
+        g.lift_obstacle(&cells);
+        assert!(!g.free_at(0.0, 2.0));
+        g.lift_obstacle(&again);
+        assert!(g.free_at(0.0, 2.0) && g.free_at(0.0, 0.0));
+        assert_eq!(g.find_path((-6.0, 0.0), (6.0, 0.0), 20_000).unwrap().len(), 2);
     }
 
     #[test]

@@ -162,6 +162,8 @@ pub struct Popup {
     pub t: f32,
     pub color: u32,
     pub big: bool,
+    /// A score line: what scored, the points so far and how many hits were folded into it.
+    pub tally: Option<(String, u64, u32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -452,7 +454,40 @@ impl Run {
         let pts = (base as f32 * m).round() as u64;
         self.points += pts;
         let text = if self.chain > 1 { format!("+{pts} {label} ×{:.2}", self.mult()) } else { format!("+{pts} {label}") };
-        self.popup(text, at, 0xffe27a, base >= 400);
+        let big = base >= 400;
+        // the same kind of hit again, near the same spot, while the last line is fresh: fold it in ("WRECKED ×10
+        // +1,800") instead of stacking ten identical lines
+        let fold = (!big)
+            .then(|| {
+                self.popups.iter().rposition(|p| {
+                    !p.big
+                        && p.t > 0.4
+                        && p.tally.as_ref().is_some_and(|(l, _, _)| l == label)
+                        && match (p.at, at) {
+                            (Some(a), Some(b)) => a.distance(b) < 8.0,
+                            (None, None) => true,
+                            _ => false,
+                        }
+                })
+            })
+            .flatten();
+        if let Some(i) = fold {
+            let p = &mut self.popups[i];
+            if let Some((_, sum, n)) = &mut p.tally {
+                *sum += pts;
+                *n += 1;
+                p.text = format!("{label} ×{n}  +{}", crate::hud::commas(*sum));
+            }
+            p.t = 1.4;
+            if let Some(b) = at {
+                p.at = Some(b);
+            }
+        } else {
+            self.popup(text, at, 0xffe27a, big);
+            if let Some(p) = self.popups.last_mut() {
+                p.tally = Some((label.to_string(), pts, 1));
+            }
+        }
         while self.points >= self.next_rush {
             self.next_rush += RUSH_EVERY;
             self.add_time(5.0);
@@ -465,7 +500,7 @@ impl Run {
         if self.popups.len() > 10 {
             self.popups.remove(0);
         }
-        self.popups.push(Popup { text, at, t: if big { 2.2 } else { 1.4 }, color, big });
+        self.popups.push(Popup { text, at, t: if big { 2.2 } else { 1.4 }, color, big, tally: None });
     }
 
     pub fn toast(&mut self, title: &str, body: &str, color: u32) {
@@ -671,8 +706,10 @@ impl Run {
                 break;
             }
         }
-        // mercy: nearly out of time with nothing nearby
-        if self.clock < SHAKES_BELOW && !self.stashes.iter().any(|s| s.pos.distance(player) < 25.0) {
+        // mercy: nearly out of time with nothing nearby (on the ground: a player flying 60 m up has nothing within
+        // 25 m in 3D, and used to get a new mercy stash every tick), and only one at a time
+        let near = |s: &Stash| Vec3::new(s.pos.x - player.x, 0.0, s.pos.z - player.z).length() < 25.0;
+        if self.clock < SHAKES_BELOW && !self.stashes.iter().any(|s| s.mercy || near(s)) {
             self.spawn_stash(spots, player, true);
         }
         for p in &mut self.popups {
@@ -815,6 +852,59 @@ mod tests {
         }
         assert!(!r.has(Fx::Ffwd));
         assert!(r.comedown == 0.0 || r.comedown < COMEDOWN);
+    }
+
+    /// A house coming down scores a dozen pieces at once: they fold into one line with a count and the sum, not a
+    /// dozen lines; a different kind of hit, or one somewhere else, still gets its own.
+    #[test]
+    fn repeated_hits_fold_into_one_line() {
+        let mut r = Run::new(3, 0);
+        let at = Some(Vec3::new(10.0, 1.0, 10.0));
+        for _ in 0..12 {
+            r.chaos(45, "WRECKED", at);
+        }
+        r.chaos(30, "KNOCKDOWN", at);
+        r.chaos(45, "WRECKED", Some(Vec3::new(60.0, 1.0, 10.0)));
+        let lines: Vec<&str> = r.popups.iter().filter(|p| !p.big).map(|p| p.text.as_str()).collect();
+        println!("{lines:?}; points {}", r.points);
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let (_, sum, n) = r.popups[0].tally.clone().unwrap();
+        assert_eq!(n, 12);
+        assert!(lines[0].starts_with("WRECKED ×12  +"), "{}", lines[0]);
+        // the folded line adds up to what was scored for those twelve
+        let knock_and_far: u64 = r.popups[1..].iter().filter(|p| !p.big).map(|p| p.tally.as_ref().unwrap().1).sum();
+        assert_eq!(sum + knock_and_far, r.points);
+    }
+
+    /// The Shakes while flying high: one mercy stash below, not one a tick. (A review run ended with dozens of stashes
+    /// and the screen full of arrows.)
+    #[test]
+    fn one_mercy_stash_even_when_flying_high() {
+        let mut r = Run::new(7, 0);
+        let spots: Vec<Vec3> = (0..400).map(|i| Vec3::new((i % 20) as f32 * 9.0 - 90.0, 0.0, (i / 20) as f32 * 9.0 - 90.0)).collect();
+        let high = Vec3::new(3.0, 60.0, 3.0);
+        r.tick(1.0 / 60.0, false, false, &spots, high);
+        let normal = r.stashes.len();
+        let mut most = 0;
+        for _ in 0..600 {
+            r.clock = 6.0;
+            r.tick(1.0 / 60.0, false, false, &spots, high);
+            most = most.max(r.stashes.len());
+        }
+        let mercy = r.stashes.iter().filter(|s| s.mercy).count();
+        let nearest = r.stashes.iter().map(|s| Vec3::new(s.pos.x - high.x, 0.0, s.pos.z - high.z).length()).fold(f32::MAX, f32::min);
+        println!("{normal} stashes in play; 10 s of the Shakes 60 m up: at most {most}, mercy {mercy}, nearest on the ground {nearest:.1} m");
+        assert!(most <= LIVE_STASHES + 1, "{most} stashes");
+        assert!(mercy <= 1, "{mercy} mercy stashes");
+        // the promise: with the clock nearly out there's always one close by on the ground below
+        assert!(nearest < 25.0, "nearest stash {nearest} m away");
+        // and with the ordinary ones moved out of reach, the mercy one comes
+        let far: Vec<Vec3> = spots.iter().copied().filter(|p| Vec3::new(p.x - high.x, 0.0, p.z - high.z).length() > 40.0).collect();
+        let mut r = Run::new(9, 0);
+        r.tick(1.0 / 60.0, false, false, &far, high);
+        r.clock = 6.0;
+        r.tick(1.0 / 60.0, false, false, &spots, high);
+        assert_eq!(r.stashes.iter().filter(|s| s.mercy).count(), 1, "a mercy stash when nothing is near");
     }
 
     #[test]
