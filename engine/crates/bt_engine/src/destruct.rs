@@ -96,7 +96,16 @@ impl Wall {
     /// about Y from running along +X. `material(col, row)` picks each panel's material, or None for an opening (a door
     /// or a window hole).
     #[allow(clippy::too_many_arguments)]
-    pub fn build(physics: &mut Physics, start: Vec3, yaw: f32, cols: usize, rows: usize, panel: (f32, f32), thickness: f32, material: impl Fn(usize, usize) -> Option<Material>) -> Self {
+    pub fn build(
+        physics: &mut Physics,
+        start: Vec3,
+        yaw: f32,
+        cols: usize,
+        rows: usize,
+        panel: (f32, f32),
+        thickness: f32,
+        material: impl Fn(usize, usize) -> Option<Material>,
+    ) -> Self {
         let rotation = Quat::from_rotation_y(yaw);
         let along = rotation * Vec3::X;
         let mut panels = Vec::with_capacity(cols * rows);
@@ -106,7 +115,19 @@ impl Wall {
                 let Some(m) = material(col, row) else { continue };
                 let center = start + along * ((col as f32 + 0.5) * panel.0) + Vec3::Y * ((row as f32 + 0.5) * panel.1);
                 let (body, collider) = physics.add_fixed_box_rot(center, half * 0.999, rotation, m.density);
-                panels.push(Panel { body, collider, center, rotation, half, col, row, material: m, damage: 0.0, strength: m.strength * panel.0 * panel.1, state: State::Standing });
+                panels.push(Panel {
+                    body,
+                    collider,
+                    center,
+                    rotation,
+                    half,
+                    col,
+                    row,
+                    material: m,
+                    damage: 0.0,
+                    strength: m.strength * panel.0 * panel.1,
+                    state: State::Standing,
+                });
             }
         }
         Self { panels, cols, rows, along }
@@ -248,7 +269,8 @@ impl Wall {
         let mut chunks = Vec::with_capacity(nx * ny);
         for ix in 0..nx {
             for iy in 0..ny {
-                let local = Vec3::new(-p.half.x + (ix as f32 + 0.5) * 2.0 * p.half.x / nx as f32, -p.half.y + (iy as f32 + 0.5) * 2.0 * p.half.y / ny as f32, 0.0);
+                let local =
+                    Vec3::new(-p.half.x + (ix as f32 + 0.5) * 2.0 * p.half.x / nx as f32, -p.half.y + (iy as f32 + 0.5) * 2.0 * p.half.y / ny as f32, 0.0);
                 let offset = p.rotation * local;
                 let (body, _) = physics.add_box_rot(p.center + offset, half, p.rotation, p.material.density);
                 // pieces fly along the hit and spread out from the panel's middle
@@ -283,7 +305,13 @@ mod tests {
     #[test]
     fn a_fast_crate_breaks_wood_and_a_slow_one_does_not() {
         let (wall, fast, e_fast) = throw_crate_at_wall(12.0);
-        println!("30 kg crate at 12 m/s ({e_fast:.0} J): {} panel(s) broken, {} chunks, {} fell, {} of 6 standing", fast.broken.len(), fast.chunks.len(), fast.started_falling.len(), wall.standing());
+        println!(
+            "30 kg crate at 12 m/s ({e_fast:.0} J): {} panel(s) broken, {} chunks, {} fell, {} of 6 standing",
+            fast.broken.len(),
+            fast.chunks.len(),
+            fast.started_falling.len(),
+            wall.standing()
+        );
         assert!(!fast.broken.is_empty(), "a 2160 J hit should break a 900 J wood panel");
         assert!(!fast.chunks.is_empty());
 
@@ -317,7 +345,8 @@ mod tests {
         let mut p = Physics::new();
         p.add_ground(50.0);
         // a wall along +Z (yaw -90°) with a door hole at column 1, rows 0-1
-        let mut wall = Wall::build(&mut p, Vec3::new(2.0, 0.0, 0.0), -std::f32::consts::FRAC_PI_2, 3, 3, (1.0, 1.0), 0.12, |c, r| (!(c == 1 && r < 2)).then_some(WOOD));
+        let mut wall =
+            Wall::build(&mut p, Vec3::new(2.0, 0.0, 0.0), -std::f32::consts::FRAC_PI_2, 3, 3, (1.0, 1.0), 0.12, |c, r| (!(c == 1 && r < 2)).then_some(WOOD));
         assert_eq!(wall.panels.len(), 7);
         assert!((wall.along - Vec3::Z).length() < 1e-5, "runs along {:?}", wall.along);
         assert!((wall.panels[0].center - Vec3::new(2.0, 0.5, 0.5)).length() < 1e-4);

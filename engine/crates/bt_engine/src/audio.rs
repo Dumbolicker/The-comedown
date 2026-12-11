@@ -98,11 +98,23 @@ impl Tone {
 #[derive(Clone, Debug)]
 pub enum Command {
     /// Play tones together. `at` is a world position (None: not positional, such as UI sounds).
-    Play { tones: Vec<Tone>, bus: Bus, at: Option<Vec3>, gain: f32 },
-    Listener { pos: Vec3, right: Vec3 },
+    Play {
+        tones: Vec<Tone>,
+        bus: Bus,
+        at: Option<Vec3>,
+        gain: f32,
+    },
+    Listener {
+        pos: Vec3,
+        right: Vec3,
+    },
     Volumes(Volumes),
     /// Music intensity 0..1 (heat), comedown 0..1, and whether the score plays at all.
-    Music { intensity: f32, comedown: f32, on: bool },
+    Music {
+        intensity: f32,
+        comedown: f32,
+        on: bool,
+    },
     /// Ambience level 0..1 (lower indoors).
     Ambience(f32),
     /// Slow-motion factor for the score's pitch and tempo (1 = normal).

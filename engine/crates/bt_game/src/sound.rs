@@ -83,7 +83,11 @@ impl Sfx {
 
     pub fn wood(&mut self, at: Vec3) {
         let lp = self.r(900.0, 1500.0);
-        self.play(vec![Tone::new(Noise, 0.0, 0.0, 0.26, 0.4).lp(lp).hp(180.0).env(0.001, 0.08), Tone::new(Noise, 0.0, 0.0, 0.12, 0.25).lp(480.0).after(0.05)], Some(at), 1.0);
+        self.play(
+            vec![Tone::new(Noise, 0.0, 0.0, 0.26, 0.4).lp(lp).hp(180.0).env(0.001, 0.08), Tone::new(Noise, 0.0, 0.0, 0.12, 0.25).lp(480.0).after(0.05)],
+            Some(at),
+            1.0,
+        );
     }
 
     pub fn boom(&mut self, at: Vec3) {
@@ -127,7 +131,11 @@ impl Sfx {
     }
 
     pub fn pickup(&mut self, golden: bool) {
-        let mut t: Vec<Tone> = [72.0, 76.0, 79.0, 84.0].iter().enumerate().map(|(k, n)| Tone::new(Square, midi(*n), midi(*n), 0.1, 0.09).lp(3200.0).after(k as f32 * 0.06)).collect();
+        let mut t: Vec<Tone> = [72.0, 76.0, 79.0, 84.0]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| Tone::new(Square, midi(*n), midi(*n), 0.1, 0.09).lp(3200.0).after(k as f32 * 0.06))
+            .collect();
         if golden {
             for k in 0..6 {
                 t.push(Tone::new(Sine, midi(88.0 + k as f32 * 2.0), midi(88.0 + k as f32 * 2.0), 0.15, 0.05).after(0.25 + k as f32 * 0.04));
@@ -159,7 +167,14 @@ impl Sfx {
 
     pub fn holler(&mut self, at: Vec3) {
         let v = self.voice;
-        self.play(vec![Tone::new(Saw, 180.0 * v, 270.0 * v, 0.4, 0.24).lp(1500.0 * v).vib(0.06, 7.0).env(0.02, 0.2), Tone::new(Square, 360.0 * v, 540.0 * v, 0.35, 0.06).lp(1100.0 * v)], Some(at), 1.2);
+        self.play(
+            vec![
+                Tone::new(Saw, 180.0 * v, 270.0 * v, 0.4, 0.24).lp(1500.0 * v).vib(0.06, 7.0).env(0.02, 0.2),
+                Tone::new(Square, 360.0 * v, 540.0 * v, 0.35, 0.06).lp(1100.0 * v),
+            ],
+            Some(at),
+            1.2,
+        );
     }
 
     pub fn oof(&mut self, at: Vec3, cop: bool) {
@@ -191,7 +206,11 @@ impl Sfx {
     }
 
     pub fn feat(&mut self) {
-        let t = [76.0, 79.0, 83.0, 88.0].iter().enumerate().map(|(k, n)| Tone::new(Triangle, midi(*n), midi(*n), 0.3, 0.08).after(k as f32 * 0.09).env(0.005, 0.2)).collect();
+        let t = [76.0, 79.0, 83.0, 88.0]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| Tone::new(Triangle, midi(*n), midi(*n), 0.3, 0.08).after(k as f32 * 0.09).env(0.005, 0.2))
+            .collect();
         self.ui_tones(t);
     }
 

@@ -69,7 +69,12 @@ impl Scene {
         };
         self.physics.set_velocity(body, velocity);
         let m = self.physics.mass(body);
-        self.log.push(format!("t={:.2}s threw {what}: {m:.0} kg at {:.1} m/s ({:.0} J)", self.physics.time, velocity.length(), 0.5 * m * velocity.length_squared()));
+        self.log.push(format!(
+            "t={:.2}s threw {what}: {m:.0} kg at {:.1} m/s ({:.0} J)",
+            self.physics.time,
+            velocity.length(),
+            0.5 * m * velocity.length_squared()
+        ));
         self.things.push(Thing { body, shape, scale, color: rgb(color) });
     }
 

@@ -56,7 +56,20 @@ impl NavGrid {
         let w = ((x1 - x0) / cell).ceil() as usize;
         let h = ((z1 - z0) / cell).ceil() as usize;
         let n = w * h;
-        Self { x0, z0, cell, w, h, blocked: vec![false; n], stamp: vec![0; n], closed: vec![0; n], g: vec![0.0; n], parent: vec![0; n], generation: 0, last_expanded: 0 }
+        Self {
+            x0,
+            z0,
+            cell,
+            w,
+            h,
+            blocked: vec![false; n],
+            stamp: vec![0; n],
+            closed: vec![0; n],
+            g: vec![0.0; n],
+            parent: vec![0; n],
+            generation: 0,
+            last_expanded: 0,
+        }
     }
 
     pub fn cell_of(&self, x: f32, z: f32) -> Option<(usize, usize)> {
@@ -280,9 +293,11 @@ mod tests {
         }
         // from outside to the middle of the house: the path must pass through the door gap
         let p = g.find_path((0.0, -12.0), (0.0, 1.0), 20_000).expect("a route in");
-        let through_door = p.windows(2).any(|w| (w[0].1 < -4.0) != (w[1].1 < -4.0) && {
-            let t = (-4.0 - w[0].1) / (w[1].1 - w[0].1);
-            (w[0].0 + (w[1].0 - w[0].0) * t).abs() < 0.6
+        let through_door = p.windows(2).any(|w| {
+            (w[0].1 < -4.0) != (w[1].1 < -4.0) && {
+                let t = (-4.0 - w[0].1) / (w[1].1 - w[0].1);
+                (w[0].0 + (w[1].0 - w[0].0) * t).abs() < 0.6
+            }
         });
         assert!(through_door, "path {p:?} doesn't use the door");
         // a sealed room has no route

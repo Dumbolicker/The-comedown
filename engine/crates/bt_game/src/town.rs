@@ -281,7 +281,16 @@ impl B {
         self.deco_yaw(Shape::Box, f.p(0.0, 0.7, 0.0), Vec3::new(0.08, 1.4, 0.08), yaw, rgb(0x6b5137), Pattern::Planks);
         self.deco_yaw(Shape::Box, f.p(0.0, 1.55, 0.0), Vec3::new(0.95, 0.75, 0.04), yaw, rgb(0xe8e2d0), Pattern::Plain);
         for s in [-1.0f32, 1.0] {
-            self.t.statics.push(DrawItem::new(Shape::Box, f.p(0.0, 1.55, -0.03), Quat::from_rotation_y(yaw) * Quat::from_rotation_z(s * 0.62), Vec3::new(0.95, 0.11, 0.02), rgb(0xff6a00)).glow(0.35));
+            self.t.statics.push(
+                DrawItem::new(
+                    Shape::Box,
+                    f.p(0.0, 1.55, -0.03),
+                    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(s * 0.62),
+                    Vec3::new(0.95, 0.11, 0.02),
+                    rgb(0xff6a00),
+                )
+                .glow(0.35),
+            );
         }
         self.t.signs.push((at, yaw));
     }
@@ -292,7 +301,18 @@ impl B {
 
     /// A wall in a building's frame. `start` is local, `local_yaw` one of the ALONG constants.
     #[allow(clippy::too_many_arguments)]
-    fn wall(f: &Frame, start: Vec3, local_yaw: f32, cols: usize, rows: usize, panel: (f32, f32), thickness: f32, color: [f32; 4], pattern: Pattern, mat: impl Fn(usize, usize) -> Option<Material>) -> WallSpec {
+    fn wall(
+        f: &Frame,
+        start: Vec3,
+        local_yaw: f32,
+        cols: usize,
+        rows: usize,
+        panel: (f32, f32),
+        thickness: f32,
+        color: [f32; 4],
+        pattern: Pattern,
+        mat: impl Fn(usize, usize) -> Option<Material>,
+    ) -> WallSpec {
         let mut mats = Vec::with_capacity(cols * rows);
         for r in 0..rows {
             for c in 0..cols {
@@ -345,7 +365,14 @@ impl B {
 
     fn hull_of(load: &Load) -> [Vec3; 6] {
         let s = load.size * 0.5;
-        let pts = [Vec3::new(-s.x, -s.y, -s.z), Vec3::new(s.x, -s.y, -s.z), Vec3::new(0.0, s.y, -s.z), Vec3::new(-s.x, -s.y, s.z), Vec3::new(s.x, -s.y, s.z), Vec3::new(0.0, s.y, s.z)];
+        let pts = [
+            Vec3::new(-s.x, -s.y, -s.z),
+            Vec3::new(s.x, -s.y, -s.z),
+            Vec3::new(0.0, s.y, -s.z),
+            Vec3::new(-s.x, -s.y, s.z),
+            Vec3::new(s.x, -s.y, s.z),
+            Vec3::new(0.0, s.y, s.z),
+        ];
         pts.map(|p| load.center + load.rotation * p)
     }
 
@@ -370,14 +397,27 @@ impl B {
                 Some(base)
             }
         });
-        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 3, (1.0, 1.0), t, color, pattern, |cc, r| if r == 1 && (cc == 2 || cc == 5) { Some(destruct::GLASS) } else { Some(base) });
-        let left = B::wall(&f, Vec3::new(-hw, 0.0, hd), ALONG_NZ, d, 3, (1.0, 1.0), t, color, pattern, |cc, r| if r == 1 && cc == 3 { Some(destruct::GLASS) } else { Some(base) });
-        let right = B::wall(&f, Vec3::new(hw, 0.0, -hd), ALONG_PZ, d, 3, (1.0, 1.0), t, color, pattern, |cc, r| if r == 1 && cc == 3 { Some(destruct::GLASS) } else { Some(base) });
+        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 3, (1.0, 1.0), t, color, pattern, |cc, r| {
+            if r == 1 && (cc == 2 || cc == 5) { Some(destruct::GLASS) } else { Some(base) }
+        });
+        let left = B::wall(&f, Vec3::new(-hw, 0.0, hd), ALONG_NZ, d, 3, (1.0, 1.0), t, color, pattern, |cc, r| {
+            if r == 1 && cc == 3 { Some(destruct::GLASS) } else { Some(base) }
+        });
+        let right = B::wall(&f, Vec3::new(hw, 0.0, -hd), ALONG_PZ, d, 3, (1.0, 1.0), t, color, pattern, |cc, r| {
+            if r == 1 && cc == 3 { Some(destruct::GLASS) } else { Some(base) }
+        });
         let walls = vec![front, back, left, right];
         // interior
         let (x0, z0) = (f.p(-hw, 0.0, -hd), f.p(hw, 0.0, hd));
         let interior = self.t.interiors.len();
-        self.t.interiors.push(Interior { name: name.clone(), x0: x0.x.min(z0.x) + t, z0: x0.z.min(z0.z) + t, x1: x0.x.max(z0.x) - t, z1: x0.z.max(z0.z) - t, top: WALL_H });
+        self.t.interiors.push(Interior {
+            name: name.clone(),
+            x0: x0.x.min(z0.x) + t,
+            z0: x0.z.min(z0.z) + t,
+            x1: x0.x.max(z0.x) - t,
+            z1: x0.z.max(z0.z) - t,
+            top: WALL_H,
+        });
         self.deco_yaw(Shape::Box, f.p(0.0, 0.02, 0.0), Vec3::new(w as f32 - 0.2, 0.04, d as f32 - 0.2), yaw, rgb(0x9b7653), Pattern::Planks);
         let roofs = [0x3d3f44, 0x5a4a3f, 0x4a3b36, 0x6b3b2f, 0x2f3338];
         let roof_color = rgb(*self.rng.pick(&roofs));
@@ -385,11 +425,27 @@ impl B {
         // the door, and a path to the sidewalk
         let hinge = f.p(-hw + door_col as f32, 0.0, -hd);
         let doors = [0x7a3b2e, 0x2f4a5c, 0x3c5a3a, 0x5b4636, 0xb59c5a];
-        self.t.doors.push(Door { hinge, yaw: yaw + ALONG_PX, width: 1.0, height: 2.0, swing: -1.0, glass: false, condemned, color: rgb(*self.rng.pick(&doors)) });
+        self.t.doors.push(Door {
+            hinge,
+            yaw: yaw + ALONG_PX,
+            width: 1.0,
+            height: 2.0,
+            swing: -1.0,
+            glass: false,
+            condemned,
+            color: rgb(*self.rng.pick(&doors)),
+        });
         let door_mid = f.p(-hw + door_col as f32 + 0.5, 0.0, -hd);
         self.t.nav_doors.push([door_mid.x - 0.55, door_mid.z - 0.55, door_mid.x + 0.55, door_mid.z + 0.55]);
         let path_len = 2.6;
-        self.deco_yaw(Shape::Box, f.p(-hw + door_col as f32 + 0.5, 0.03, -hd - path_len * 0.5 - 0.1), Vec3::new(1.2, 0.06, path_len), yaw, rgb(0xb9b4aa), Pattern::Asphalt);
+        self.deco_yaw(
+            Shape::Box,
+            f.p(-hw + door_col as f32 + 0.5, 0.03, -hd - path_len * 0.5 - 0.1),
+            Vec3::new(1.2, 0.06, path_len),
+            yaw,
+            rgb(0xb9b4aa),
+            Pattern::Asphalt,
+        );
         // furniture
         let furniture: [(PropKind, f32, f32, f32); 7] = [
             (PropKind::Couch, -2.2, 2.4, PI),
@@ -410,7 +466,15 @@ impl B {
         self.t.residents.push(f.p(1.0, 0.0, 0.5));
         if condemned {
             self.sign_x(f.p(-hw + door_col as f32 + 1.6, 0.0, -hd - 1.6), yaw);
-            self.t.structures.push(StructureSpec { kind: StructKind::House, name, condemned: true, walls, load: Some(load), center: c, interior: Some(interior) });
+            self.t.structures.push(StructureSpec {
+                kind: StructKind::House,
+                name,
+                condemned: true,
+                walls,
+                load: Some(load),
+                center: c,
+                interior: Some(interior),
+            });
         } else {
             for wsp in &walls {
                 self.static_wall(wsp);
@@ -426,7 +490,15 @@ impl B {
             let len = if side > 0.0 { hw - (-hw + door_col as f32 + 1.3) } else { door_col as f32 - 0.3 };
             let cols = ((len / 1.2).floor() as usize).max(1);
             let fence = B::wall(&f, Vec3::new(start_x, 0.0, fy), ALONG_PX, cols, 1, (1.2, 0.95), 0.07, rgb(0xf2efe6), Pattern::Planks, |_, _| Some(FENCE));
-            self.t.structures.push(StructureSpec { kind: StructKind::Fence, name: "fence".into(), condemned: false, walls: vec![fence], load: None, center: f.p(0.0, 0.0, fy), interior: None });
+            self.t.structures.push(StructureSpec {
+                kind: StructKind::Fence,
+                name: "fence".into(),
+                condemned: false,
+                walls: vec![fence],
+                load: None,
+                center: f.p(0.0, 0.0, fy),
+                interior: None,
+            });
         }
         // mailbox and a bin out front
         let mb = f.p(hw - 0.6, 0.0, -hd - 3.0);
@@ -453,29 +525,61 @@ impl B {
                 Some(SHEET)
             }
         });
-        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 2, (1.0, 1.3), t, color, Pattern::Metal, |cc, r| if r == 1 && (cc == 2 || cc == 7) { Some(destruct::GLASS) } else { Some(SHEET) });
+        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 2, (1.0, 1.3), t, color, Pattern::Metal, |cc, r| {
+            if r == 1 && (cc == 2 || cc == 7) { Some(destruct::GLASS) } else { Some(SHEET) }
+        });
         let left = B::wall(&f, Vec3::new(-hw, 0.0, hd), ALONG_NZ, 2, 2, (1.7, 1.3), t, color, Pattern::Metal, |_, _| Some(SHEET));
         let right = B::wall(&f, Vec3::new(hw, 0.0, -hd), ALONG_PZ, 2, 2, (1.7, 1.3), t, color, Pattern::Metal, |_, _| Some(SHEET));
         let walls = vec![front, back, left, right];
         let (a, b) = (f.p(-hw, 0.0, -hd), f.p(hw, 0.0, hd));
         let interior = self.t.interiors.len();
-        self.t.interiors.push(Interior { name: name.clone(), x0: a.x.min(b.x) + t, z0: a.z.min(b.z) + t, x1: a.x.max(b.x) - t, z1: a.z.max(b.z) - t, top: 2.6 });
+        self.t.interiors.push(Interior {
+            name: name.clone(),
+            x0: a.x.min(b.x) + t,
+            z0: a.z.min(b.z) + t,
+            x1: a.x.max(b.x) - t,
+            z1: a.z.max(b.z) - t,
+            top: 2.6,
+        });
         self.deco_yaw(Shape::Box, f.p(0.0, 0.02, 0.0), Vec3::new(w as f32 - 0.1, 0.04, d - 0.1), yaw, rgb(0x8c7b5e), Pattern::Planks);
-        let roof = DrawItem::new(Shape::Box, f.p(0.0, 2.68, 0.0), Quat::from_rotation_y(yaw), Vec3::new(w as f32 + 0.2, 0.16, d + 0.2), rgb(0xb9bdbf)).pattern(Pattern::Metal);
+        let roof = DrawItem::new(Shape::Box, f.p(0.0, 2.68, 0.0), Quat::from_rotation_y(yaw), Vec3::new(w as f32 + 0.2, 0.16, d + 0.2), rgb(0xb9bdbf))
+            .pattern(Pattern::Metal);
         self.t.roofs.push((roof, interior));
-        let load = Load { shape: Shape::Box, center: roof.position, size: roof.scale, rotation: roof.rotation, color: roof.color, pattern: Pattern::Metal, mass: 500.0 };
+        let load = Load {
+            shape: Shape::Box,
+            center: roof.position,
+            size: roof.scale,
+            rotation: roof.rotation,
+            color: roof.color,
+            pattern: Pattern::Metal,
+            mass: 500.0,
+        };
         let hinge = f.p(-hw + door_col as f32, 0.0, -hd);
         self.t.doors.push(Door { hinge, yaw: yaw + ALONG_PX, width: 1.0, height: 2.1, swing: -1.0, glass: false, condemned, color: rgb(0x8a8f94) });
         let dm = f.p(-hw + door_col as f32 + 0.5, 0.0, -hd);
         self.t.nav_doors.push([dm.x - 0.55, dm.z - 0.55, dm.x + 0.55, dm.z + 0.55]);
         self.deco_yaw(Shape::Box, f.p(-hw + door_col as f32 + 0.5, 0.2, -hd - 0.5), Vec3::new(1.2, 0.4, 0.8), yaw, rgb(0x7d7468), Pattern::Planks);
-        for (k, lx, lz, ly) in [(PropKind::Couch, 2.5, 1.0, PI), (PropKind::Tv, 2.5, -1.1, 0.0), (PropKind::Table, -3.2, 0.2, 0.0), (PropKind::Chair, -3.2, -0.6, 0.0), (PropKind::Fridge, -4.4, 1.0, PI)] {
+        for (k, lx, lz, ly) in [
+            (PropKind::Couch, 2.5, 1.0, PI),
+            (PropKind::Tv, 2.5, -1.1, 0.0),
+            (PropKind::Table, -3.2, 0.2, 0.0),
+            (PropKind::Chair, -3.2, -0.6, 0.0),
+            (PropKind::Fridge, -4.4, 1.0, PI),
+        ] {
             self.prop(k, f.p(lx, 0.05, lz), yaw + ly);
         }
         self.t.spots.push(f.p(0.0, 0.1, 0.3));
         if condemned {
             self.sign_x(f.p(-hw + door_col as f32 + 1.7, 0.0, -hd - 1.4), yaw);
-            self.t.structures.push(StructureSpec { kind: StructKind::Trailer, name, condemned: true, walls, load: Some(load), center: c, interior: Some(interior) });
+            self.t.structures.push(StructureSpec {
+                kind: StructKind::Trailer,
+                name,
+                condemned: true,
+                walls,
+                load: Some(load),
+                center: c,
+                interior: Some(interior),
+            });
         } else {
             for wsp in &walls {
                 self.static_wall(wsp);
@@ -543,7 +647,9 @@ impl B {
                 // storefront glass and a sign over it
                 let fz = cz + face * (d * 0.5 + 0.02);
                 self.deco(Vec3::new(x + w * 0.5, 1.4, fz), Vec3::new(w - 1.4, 2.2, 0.06), [0.30, 0.42, 0.50, 1.0], Pattern::Plain);
-                self.t.statics.push(DrawItem::cuboid(Vec3::new(x + w * 0.5, 3.0, fz + face * 0.05), Vec3::new(w * 0.6, 0.6, 0.1), rgb(*self.rng.pick(&signs))).glow(0.45));
+                self.t.statics.push(
+                    DrawItem::cuboid(Vec3::new(x + w * 0.5, 3.0, fz + face * 0.05), Vec3::new(w * 0.6, 0.6, 0.1), rgb(*self.rng.pick(&signs))).glow(0.45),
+                );
                 // upper windows
                 let floors = ((h - 3.6) / 3.0).floor().max(0.0) as usize;
                 for fl in 0..floors {
@@ -580,8 +686,24 @@ impl B {
             mats.shrink_to_fit();
             walls.push(WallSpec { start, yaw: 0.0, cols: 1, rows: 3, panel: (0.5, 1.5), thickness: 0.5, mats, color: rgb(0xd9d6cf), pattern: Pattern::Plain });
         }
-        let load = Load { shape: Shape::Box, center: Vec3::new(px, 4.8, pz), size: Vec3::new(12.0, 0.6, 8.0), rotation: Quat::IDENTITY, color: rgb(0xe8e6e1), pattern: Pattern::Metal, mass: 5000.0 };
-        self.t.structures.push(StructureSpec { kind: StructKind::Canopy, name: "gas canopy".into(), condemned: false, walls, load: Some(load), center: Vec3::new(px, 0.0, pz), interior: None });
+        let load = Load {
+            shape: Shape::Box,
+            center: Vec3::new(px, 4.8, pz),
+            size: Vec3::new(12.0, 0.6, 8.0),
+            rotation: Quat::IDENTITY,
+            color: rgb(0xe8e6e1),
+            pattern: Pattern::Metal,
+            mass: 5000.0,
+        };
+        self.t.structures.push(StructureSpec {
+            kind: StructKind::Canopy,
+            name: "gas canopy".into(),
+            condemned: false,
+            walls,
+            load: Some(load),
+            center: Vec3::new(px, 0.0, pz),
+            interior: None,
+        });
         for k in [-1.0f32, 1.0] {
             let p = Vec3::new(px + k * 2.2, 0.0, pz);
             self.solid(p + Vec3::new(0.0, 0.1, 0.0), Vec3::new(1.4, 0.2, 2.8), 0.0, rgb(0xcfcac0), Pattern::Asphalt, false);
@@ -611,13 +733,29 @@ impl B {
         }
         let (a, b) = (f.p(-hw, 0.0, -hd), f.p(hw, 0.0, hd));
         let interior = self.t.interiors.len();
-        self.t.interiors.push(Interior { name: "Gas 'n' Go".into(), x0: a.x.min(b.x) + 0.2, z0: a.z.min(b.z) + 0.2, x1: a.x.max(b.x) - 0.2, z1: a.z.max(b.z) - 0.2, top: WALL_H });
+        self.t.interiors.push(Interior {
+            name: "Gas 'n' Go".into(),
+            x0: a.x.min(b.x) + 0.2,
+            z0: a.z.min(b.z) + 0.2,
+            x1: a.x.max(b.x) - 0.2,
+            z1: a.z.max(b.z) - 0.2,
+            top: WALL_H,
+        });
         let roof = DrawItem::new(Shape::Box, f.p(0.0, 3.1, 0.0), Quat::from_rotation_y(PI), Vec3::new(w as f32 + 0.4, 0.2, d as f32 + 0.4), rgb(0x6d6f73));
         self.t.roofs.push((roof, interior));
         self.t.solids.push(Solid { center: roof.position, half: roof.scale * 0.5, yaw: 0.0 });
         self.t.statics.push(DrawItem::cuboid(f.p(0.0, 3.5, -hd - 0.1), Vec3::new(5.5, 0.7, 0.15), rgb(0xffc43d)).glow(0.5));
         self.deco_yaw(Shape::Box, f.p(0.0, 0.02, 0.0), Vec3::new(w as f32 - 0.3, 0.04, d as f32 - 0.3), PI, rgb(0xdedad2), Pattern::Tile);
-        self.t.doors.push(Door { hinge: f.p(-hw + 4.0, 0.0, -hd), yaw: PI, width: 1.0, height: 2.0, swing: -1.0, glass: true, condemned: false, color: GLASS_TINT });
+        self.t.doors.push(Door {
+            hinge: f.p(-hw + 4.0, 0.0, -hd),
+            yaw: PI,
+            width: 1.0,
+            height: 2.0,
+            swing: -1.0,
+            glass: true,
+            condemned: false,
+            color: GLASS_TINT,
+        });
         let dm = f.p(-hw + 4.5, 0.0, -hd);
         self.t.nav_doors.push([dm.x - 0.55, dm.z - 0.55, dm.x + 0.55, dm.z + 0.55]);
         let counter = f.p(1.8, 0.5, 1.4);
@@ -656,7 +794,9 @@ impl B {
         }
         self.solid(Vec3::new(cx + 6.0, 0.6, cz - 9.0), Vec3::new(1.2, 1.2, 1.2), 0.0, stone, Pattern::Plain, true);
         self.deco(Vec3::new(cx + 6.0, 1.55, cz - 9.0), Vec3::new(0.6, 0.7, 0.9), rgb(0x8a8f97), Pattern::Metal);
-        self.t.statics.push(DrawItem::new(Shape::Ball, Vec3::new(cx + 6.0, 2.05, cz - 8.75), Quat::IDENTITY, Vec3::splat(0.45), rgb(0x8a8f97)).pattern(Pattern::Metal));
+        self.t
+            .statics
+            .push(DrawItem::new(Shape::Ball, Vec3::new(cx + 6.0, 2.05, cz - 8.75), Quat::IDENTITY, Vec3::splat(0.45), rgb(0x8a8f97)).pattern(Pattern::Metal));
         for k in 0..4 {
             self.prop(PropKind::Cone, Vec3::new(cx - 5.0 + k as f32 * 1.2, 0.0, cz + 10.0), 0.0);
         }
@@ -674,7 +814,13 @@ impl B {
         self.deco(Vec3::new(cx, 0.025, cz), Vec3::new(l[2] - l[0], 0.03, 1.6), rgb(0xc2b8a3), Pattern::Asphalt);
         self.deco(Vec3::new(cx, 0.026, cz), Vec3::new(1.6, 0.03, l[3] - l[1]), rgb(0xc2b8a3), Pattern::Asphalt);
         // pond
-        self.t.statics.push(DrawItem::new(Shape::Cylinder, Vec3::new(cx - 6.0, 0.03, cz + 6.0), Quat::IDENTITY, Vec3::new(7.0, 0.04, 5.0), [0.2, 0.38, 0.5, 0.75]));
+        self.t.statics.push(DrawItem::new(
+            Shape::Cylinder,
+            Vec3::new(cx - 6.0, 0.03, cz + 6.0),
+            Quat::IDENTITY,
+            Vec3::new(7.0, 0.04, 5.0),
+            [0.2, 0.38, 0.5, 0.75],
+        ));
         for (dx, dz, s) in [(-9.0, -8.0, 1.3), (-3.5, -9.0, 1.0), (8.5, 3.0, 1.15), (3.0, 9.0, 1.4), (-9.5, 0.5, 0.9), (9.0, 9.0, 1.0), (-2.0, 3.0, 0.8)] {
             self.tree(cx + dx, cz + dz, s);
         }
@@ -687,11 +833,37 @@ impl B {
         let leg_h = 2.75;
         let mut walls = Vec::new();
         for (sx, sz) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            walls.push(WallSpec { start: Vec3::new(tx + sx * 2.2 - 0.2, 0.0, tz + sz * 2.2), yaw: 0.0, cols: 1, rows: 4, panel: (0.4, leg_h), thickness: 0.4, mats: vec![Some(destruct::STEEL); 4], color: rgb(0x8f9aa3), pattern: Pattern::Metal });
+            walls.push(WallSpec {
+                start: Vec3::new(tx + sx * 2.2 - 0.2, 0.0, tz + sz * 2.2),
+                yaw: 0.0,
+                cols: 1,
+                rows: 4,
+                panel: (0.4, leg_h),
+                thickness: 0.4,
+                mats: vec![Some(destruct::STEEL); 4],
+                color: rgb(0x8f9aa3),
+                pattern: Pattern::Metal,
+            });
         }
         let tank_y = leg_h * 4.0 + 2.3;
-        let load = Load { shape: Shape::Cylinder, center: Vec3::new(tx, tank_y, tz), size: Vec3::new(6.4, 4.6, 6.4), rotation: Quat::IDENTITY, color: rgb(0x9fb3bf), pattern: Pattern::Metal, mass: 4000.0 };
-        self.t.structures.push(StructureSpec { kind: StructKind::WaterTower, name: "water tower".into(), condemned: true, walls, load: Some(load), center: Vec3::new(tx, 0.0, tz), interior: None });
+        let load = Load {
+            shape: Shape::Cylinder,
+            center: Vec3::new(tx, tank_y, tz),
+            size: Vec3::new(6.4, 4.6, 6.4),
+            rotation: Quat::IDENTITY,
+            color: rgb(0x9fb3bf),
+            pattern: Pattern::Metal,
+            mass: 4000.0,
+        };
+        self.t.structures.push(StructureSpec {
+            kind: StructKind::WaterTower,
+            name: "water tower".into(),
+            condemned: true,
+            walls,
+            load: Some(load),
+            center: Vec3::new(tx, 0.0, tz),
+            interior: None,
+        });
         self.t.water_tower_top = Vec3::new(tx, tank_y + 2.3, tz);
         self.sign_x(Vec3::new(tx - 3.6, 0.0, tz - 3.0), 0.0);
         for k in 0..2 {
@@ -716,8 +888,26 @@ impl B {
         let fz = (l[1] + l[3]) * 0.5;
         for seg in 0..3 {
             let start = Vec3::new(l[0] + 1.0 + seg as f32 * 7.5, 0.0, fz + 1.5);
-            let fence = WallSpec { start, yaw: 0.0, cols: 5, rows: 1, panel: (1.2, 1.0), thickness: 0.07, mats: vec![Some(FENCE); 5], color: rgb(0xc9b28f), pattern: Pattern::Planks };
-            self.t.structures.push(StructureSpec { kind: StructKind::Fence, name: "fence".into(), condemned: false, walls: vec![fence], load: None, center: start, interior: None });
+            let fence = WallSpec {
+                start,
+                yaw: 0.0,
+                cols: 5,
+                rows: 1,
+                panel: (1.2, 1.0),
+                thickness: 0.07,
+                mats: vec![Some(FENCE); 5],
+                color: rgb(0xc9b28f),
+                pattern: Pattern::Planks,
+            };
+            self.t.structures.push(StructureSpec {
+                kind: StructKind::Fence,
+                name: "fence".into(),
+                condemned: false,
+                walls: vec![fence],
+                load: None,
+                center: start,
+                interior: None,
+            });
         }
         let pit = Vec3::new((l[0] + l[2]) * 0.5, 0.0, fz - 1.0);
         self.column(pit + Vec3::new(0.0, 0.2, 0.0), 0.4, 0.8, rgb(0x6d6a66), Pattern::Brick);
@@ -767,7 +957,16 @@ impl B {
         self.deco(Vec3::new(cx, 0.02, cz), Vec3::new(2.0 * hw - 0.4, 0.04, 2.0 * hd - 0.4), rgb(0xd8d4cc), Pattern::Tile);
         // glass double doors
         for (hx, yaw, swing) in [(cx - door_w * 0.5, 0.0f32, -1.0f32), (cx + door_w * 0.5, PI, 1.0)] {
-            self.t.doors.push(Door { hinge: Vec3::new(hx, 0.0, cz - hd), yaw, width: door_w * 0.5, height: 2.5, swing, glass: true, condemned: false, color: GLASS_TINT });
+            self.t.doors.push(Door {
+                hinge: Vec3::new(hx, 0.0, cz - hd),
+                yaw,
+                width: door_w * 0.5,
+                height: 2.5,
+                swing,
+                glass: true,
+                condemned: false,
+                color: GLASS_TINT,
+            });
         }
         self.t.nav_doors.push([cx - door_w * 0.5, cz - hd - 0.5, cx + door_w * 0.5, cz - hd + 0.5]);
         // reception desk and a couple of chairs
@@ -901,7 +1100,12 @@ pub fn build(seed: u64) -> Town {
     // ground: fields around the town, asphalt under it
     let field = rgb(0x6e7845);
     let fw = 160.0;
-    for (x, z, hx, hz) in [(0.0, -(HALF + fw / 2.0), HALF + fw, fw / 2.0), (0.0, HALF + fw / 2.0, HALF + fw, fw / 2.0), (-(HALF + fw / 2.0), 0.0, fw / 2.0, HALF), (HALF + fw / 2.0, 0.0, fw / 2.0, HALF)] {
+    for (x, z, hx, hz) in [
+        (0.0, -(HALF + fw / 2.0), HALF + fw, fw / 2.0),
+        (0.0, HALF + fw / 2.0, HALF + fw, fw / 2.0),
+        (-(HALF + fw / 2.0), 0.0, fw / 2.0, HALF),
+        (HALF + fw / 2.0, 0.0, fw / 2.0, HALF),
+    ] {
         b.deco(Vec3::new(x, -0.05, z), Vec3::new(hx * 2.0, 0.1, hz * 2.0), field, Pattern::Grass);
     }
     b.deco(Vec3::new(0.0, -0.05, 0.0), Vec3::new(2.0 * HALF, 0.1, 2.0 * HALF), rgb(0x3a3b40), Pattern::Asphalt);
@@ -931,7 +1135,32 @@ pub fn build(seed: u64) -> Town {
     let mut condemned_houses = vec![by_dist[0], by_dist[1]];
     let others: Vec<usize> = by_dist[2..].to_vec();
     condemned_houses.push(*b.rng.pick(&others));
-    let surnames = ["Okafor", "Lindqvist", "Delgado", "Brennan", "Nakamura", "Petrov", "Haddad", "Moreau", "Kowalski", "Abernathy", "Quintero", "Sato", "Mbeki", "Fairweather", "Castellanos", "Oyelaran", "Huang", "Vasquez", "McAllister", "Iyer", "Dubois", "Stavros", "Achterberg", "Nguyen"];
+    let surnames = [
+        "Okafor",
+        "Lindqvist",
+        "Delgado",
+        "Brennan",
+        "Nakamura",
+        "Petrov",
+        "Haddad",
+        "Moreau",
+        "Kowalski",
+        "Abernathy",
+        "Quintero",
+        "Sato",
+        "Mbeki",
+        "Fairweather",
+        "Castellanos",
+        "Oyelaran",
+        "Huang",
+        "Vasquez",
+        "McAllister",
+        "Iyer",
+        "Dubois",
+        "Stavros",
+        "Achterberg",
+        "Nguyen",
+    ];
     let mut name_iter = surnames.iter().map(|s| format!("the {s} house"));
     for (bi, (rect, kind)) in b.t.blocks.clone().into_iter().enumerate() {
         let [x0, z0, x1, z1] = rect;

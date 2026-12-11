@@ -442,10 +442,13 @@ impl App {
             if self.worry_t <= 0.0 {
                 self.worry_t = 2.0;
                 let me = self.player.pos;
-                if let Some(i) = (0..self.people.list.len()).filter(|&i| {
-                    let p = &self.people.list[i];
-                    p.role != Role::Cop && p.down.is_none() && !p.gone && p.pos.distance(me) < 12.0
-                }).min_by(|&a, &b| self.people.list[a].pos.distance(me).total_cmp(&self.people.list[b].pos.distance(me))) {
+                if let Some(i) = (0..self.people.list.len())
+                    .filter(|&i| {
+                        let p = &self.people.list[i];
+                        p.role != Role::Cop && p.down.is_none() && !p.gone && p.pos.distance(me) < 12.0
+                    })
+                    .min_by(|&a, &b| self.people.list[a].pos.distance(me).total_cmp(&self.people.list[b].pos.distance(me)))
+                {
                     let line = LINES_WORRY[(self.time * 7.0) as usize % LINES_WORRY.len()];
                     self.people.say(i, line, 2.0);
                     self.people.list[i].mode = Mode::Stare;
@@ -465,7 +468,13 @@ impl App {
         if self.siren_t <= 0.0 {
             self.siren_t = 0.9;
             let me = self.player.pos;
-            if let Some(p) = self.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.down.is_none()).min_by(|a, b| a.pos.distance(me).total_cmp(&b.pos.distance(me))) {
+            if let Some(p) = self
+                .people
+                .list
+                .iter()
+                .filter(|p| p.role == Role::Cop && !p.gone && p.down.is_none())
+                .min_by(|a, b| a.pos.distance(me).total_cmp(&b.pos.distance(me)))
+            {
                 let at = p.pos;
                 self.sfx.siren(at);
             }
@@ -498,7 +507,8 @@ impl App {
         self.sfx.pickup(s.golden);
         let sub = &SUBS[s.sub];
         if sub.fx == Fx::Object {
-            let kinds = [PropKind::Armchair, PropKind::Fridge, PropKind::Cone, PropKind::Tv, PropKind::Gnome, PropKind::TrashCan, PropKind::Couch, PropKind::Grill];
+            let kinds =
+                [PropKind::Armchair, PropKind::Fridge, PropKind::Cone, PropKind::Tv, PropKind::Gnome, PropKind::TrashCan, PropKind::Couch, PropKind::Grill];
             self.player.object_kind = kinds[(self.time * 13.0) as usize % kinds.len()];
             if let Some(pi) = self.player.held {
                 let _ = pi;
@@ -512,7 +522,10 @@ impl App {
             self.world.confetti(p, 30);
         }
         self.flash = 0.35;
-        self.flash_color = { let c = rgb(sub.color); [c[0], c[1], c[2]] };
+        self.flash_color = {
+            let c = rgb(sub.color);
+            [c[0], c[1], c[2]]
+        };
         if self.tutorial == Some(3) {
             self.advance_tutorial();
         }
@@ -520,9 +533,11 @@ impl App {
 
     fn cop_sees(&self) -> bool {
         let me = self.player.center(&self.world) + Vec3::Y * 0.5;
-        self.people.list.iter().any(|p| {
-            p.role == Role::Cop && !p.gone && p.down.is_none() && p.pos.distance(me) < 40.0 && self.world.clear_line(p.pos + Vec3::Y * 1.6, me)
-        }) || (self.people.drone.active && self.people.drone.crashed.is_none())
+        self.people
+            .list
+            .iter()
+            .any(|p| p.role == Role::Cop && !p.gone && p.down.is_none() && p.pos.distance(me) < 40.0 && self.world.clear_line(p.pos + Vec3::Y * 1.6, me))
+            || (self.people.drone.active && self.people.drone.crashed.is_none())
     }
 
     fn shake(&mut self, at: Vec3, amount: f32) {
@@ -753,7 +768,11 @@ impl App {
         }
         let top = self.world.town.water_tower_top;
         let wt_up = self.world.structures.iter().any(|s| s.kind == StructKind::WaterTower && !s.collapsed);
-        if wt_up && self.player.grounded && Vec3::new(self.player.pos.x - top.x, 0.0, self.player.pos.z - top.z).length() < 3.6 && self.player.pos.y > top.y - 1.2 {
+        if wt_up
+            && self.player.grounded
+            && Vec3::new(self.player.pos.x - top.x, 0.0, self.player.pos.z - top.z).length() < 3.6
+            && self.player.pos.y > top.y - 1.2
+        {
             self.run.feat("Top of the World");
         }
     }
@@ -869,7 +888,8 @@ impl App {
         let eye_now = pivot + n * reach;
         // ease out, but snap in when something gets between camera and player
         let k = 1.0 - (-14.0 * dt).exp();
-        let mut eye = if hit.is_some() && eye_now.distance(pivot) < self.cam_eye.distance(pivot) { eye_now } else { self.cam_eye + (eye_now - self.cam_eye) * k };
+        let mut eye =
+            if hit.is_some() && eye_now.distance(pivot) < self.cam_eye.distance(pivot) { eye_now } else { self.cam_eye + (eye_now - self.cam_eye) * k };
         if eye.distance(eye_now) > 6.0 {
             eye = eye_now;
         }
@@ -912,7 +932,8 @@ impl App {
             let mut beam = c;
             beam[3] = 0.16;
             self.items.push(DrawItem::new(Shape::Cylinder, s.pos + Vec3::Y * 3.0, Quat::IDENTITY, Vec3::new(0.5, 6.0, 0.5), beam).glow(1.0));
-            self.items.push(DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0));
+            self.items
+                .push(DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0));
             near.push((s.pos.distance_squared(self.cam_eye), s.pos, c));
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -965,7 +986,13 @@ impl App {
         let (i, _) = best?;
         let d = self.world.def_of(i);
         let mass = self.world.physics.mass(self.world.props[i].body);
-        let verb = if mass > player::DRAG_KG { "too heavy:" } else if mass > player::LIFT_KG { "drag the" } else { "grab the" };
+        let verb = if mass > player::DRAG_KG {
+            "too heavy:"
+        } else if mass > player::LIFT_KG {
+            "drag the"
+        } else {
+            "grab the"
+        };
         Some(format!("{}  {verb} {}", key(crate::input::Action::Grab), d.name))
     }
 

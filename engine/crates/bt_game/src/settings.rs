@@ -144,7 +144,12 @@ impl Settings {
 
     /// The renderer quality for these settings, with the governor's current scale on top.
     pub fn quality(&self, governor_scale: f32) -> Quality {
-        Quality { shadow_size: self.shadows, msaa: if self.anti_alias { 4 } else { 1 }, render_scale: (self.render_scale * governor_scale).clamp(0.4, 1.0), lights: self.lights }
+        Quality {
+            shadow_size: self.shadows,
+            msaa: if self.anti_alias { 4 } else { 1 },
+            render_scale: (self.render_scale * governor_scale).clamp(0.4, 1.0),
+            lights: self.lights,
+        }
     }
 
     /// Settings read back from storage: unknown or out-of-range values are fixed, missing ones take defaults.

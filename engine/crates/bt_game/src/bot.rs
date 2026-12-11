@@ -86,12 +86,24 @@ impl Brain {
     fn think(&mut self, app: &App) {
         let me = app.player.pos;
         self.blacklist.retain(|(_, t)| *t > app.time);
-        let near_stash = app.run.stashes.iter().enumerate().filter(|(i, _)| !self.banned(Goal::Stash(*i))).min_by(|a, b| a.1.pos.distance(me).total_cmp(&b.1.pos.distance(me)));
+        let near_stash = app
+            .run
+            .stashes
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !self.banned(Goal::Stash(*i)))
+            .min_by(|a, b| a.1.pos.distance(me).total_cmp(&b.1.pos.distance(me)));
         let clock = app.run.clock;
         if let Some(held) = app.player.held {
             // carry it to the nearest condemned structure that still stands, and throw
             let _ = held;
-            let s = app.world.structures.iter().enumerate().filter(|(i, s)| s.condemned && !s.collapsed && !self.banned(Goal::Throw(*i))).min_by(|a, b| a.1.center.distance(me).total_cmp(&b.1.center.distance(me)));
+            let s = app
+                .world
+                .structures
+                .iter()
+                .enumerate()
+                .filter(|(i, s)| s.condemned && !s.collapsed && !self.banned(Goal::Throw(*i)))
+                .min_by(|a, b| a.1.center.distance(me).total_cmp(&b.1.center.distance(me)));
             if let Some((i, _)) = s {
                 self.goal = Goal::Throw(i);
                 return;
@@ -347,7 +359,9 @@ pub fn main(args: &[String]) {
 
     let mut brain = Brain::new(seed);
     let mut anomalies: Vec<String> = Vec::new();
-    let mut csv = String::from("t,sim_ms_avg,sim_ms_max,items,lights,bodies,awake,debris,particles,people,down,cops,px,py,pz,speed,grounded,clock,chaos,stars,effects,screen\n");
+    let mut csv = String::from(
+        "t,sim_ms_avg,sim_ms_max,items,lights,bodies,awake,debris,particles,people,down,cops,px,py,pz,speed,grounded,clock,chaos,stars,effects,screen\n",
+    );
     let mut sec = Second::default();
     let mut all_ms: Vec<f32> = Vec::new();
     let mut t = 0.0f32;
@@ -387,7 +401,10 @@ pub fn main(args: &[String]) {
             pending_shots.push((t + 4.0, "31_back_to_third".into()));
             fp_done = true;
         }
-        if pending_shots.iter().any(|(_, n)| n == "31_back_to_third") && app.player.first_person && pending_shots.iter().any(|(at, n)| n == "31_back_to_third" && *at - 0.1 <= t) {
+        if pending_shots.iter().any(|(_, n)| n == "31_back_to_third")
+            && app.player.first_person
+            && pending_shots.iter().any(|(at, n)| n == "31_back_to_third" && *at - 0.1 <= t)
+        {
             raw.pressed.push("KeyX".into());
         }
         if !flop_done && app.run.elapsed > 25.0 && app.player.grounded {
@@ -524,7 +541,15 @@ pub fn main(args: &[String]) {
     let mut report = String::new();
     let _ = writeln!(report, "Bot playthrough: seed {seed}, {secs:.0} s of game time, {w}x{h}");
     let _ = writeln!(report, "world build {build_ms:.0} ms");
-    let _ = writeln!(report, "frame (simulation + scene + interface, no GPU): median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms over {} frames", pct(0.5), pct(0.95), pct(0.99), pct(1.0), all_ms.len());
+    let _ = writeln!(
+        report,
+        "frame (simulation + scene + interface, no GPU): median {:.2} ms, p95 {:.2} ms, p99 {:.2} ms, max {:.2} ms over {} frames",
+        pct(0.5),
+        pct(0.95),
+        pct(0.99),
+        pct(1.0),
+        all_ms.len()
+    );
     if !shots.is_empty() {
         let avg = shots.iter().map(|s| s.1).sum::<f32>() / shots.len() as f32;
         let _ = writeln!(report, "screenshots: {} (render+readback {:.0} ms each on this machine's software GPU)", shots.len(), avg);

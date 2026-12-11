@@ -54,7 +54,20 @@ pub struct Mods {
 
 impl Default for Mods {
     fn default() -> Self {
-        Self { speed: 1.0, gravity: 1.0, jugg: false, jelly: false, glitch: false, magnet: false, object: false, focus: false, folded: false, wobble: 0.0, hit: 1.0, assist: false }
+        Self {
+            speed: 1.0,
+            gravity: 1.0,
+            jugg: false,
+            jelly: false,
+            glitch: false,
+            magnet: false,
+            object: false,
+            focus: false,
+            folded: false,
+            wobble: 0.0,
+            hit: 1.0,
+            assist: false,
+        }
     }
 }
 
@@ -179,7 +192,8 @@ impl Player {
         world.wall_immune.insert(b);
         let mut kcc = KinematicCharacterController::default();
         kcc.offset = CharacterLength::Absolute(0.02);
-        kcc.autostep = Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.36), min_width: CharacterLength::Absolute(0.12), include_dynamic_bodies: false });
+        kcc.autostep =
+            Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.36), min_width: CharacterLength::Absolute(0.12), include_dynamic_bodies: false });
         kcc.snap_to_ground = Some(CharacterLength::Absolute(0.25));
         kcc.max_slope_climb_angle = 52f32.to_radians();
         kcc.min_slope_slide_angle = 40f32.to_radians();
@@ -405,7 +419,13 @@ impl Player {
                 self.throw(world, pi, people, m);
             } else if self.tackle_cd <= 0.0 {
                 let mut dir = if dir_in.length() > 0.2 { dir_in.normalize() } else { self.forward() };
-                let cone = if m.focus { Some((25.0, 30.0)) } else if m.assist { Some((14.0, 6.0)) } else { None };
+                let cone = if m.focus {
+                    Some((25.0, 30.0))
+                } else if m.assist {
+                    Some((14.0, 6.0))
+                } else {
+                    None
+                };
                 if let Some((deg, range)) = cone
                     && let Some(t) = auto_aim(self.pos, dir, people, deg, range)
                 {
@@ -669,7 +689,13 @@ impl Player {
             // from behind the shoulder the camera looks down at the player; throw a little higher than that
             aim = (aim + Vec3::Y * 0.22).normalize();
         }
-        let cone = if m.focus { Some((25.0, 30.0)) } else if m.assist { Some((8.0, 25.0)) } else { None };
+        let cone = if m.focus {
+            Some((25.0, 30.0))
+        } else if m.assist {
+            Some((8.0, 25.0))
+        } else {
+            None
+        };
         if let Some((deg, range)) = cone
             && let Some(t) = auto_aim(self.pos, aim, people, deg, range)
         {
@@ -813,7 +839,15 @@ impl Player {
             let rot = Quat::from_rotation_y(self.yaw);
             let c = self.pos + Vec3::Y * d.half_height();
             for part in &d.parts {
-                items.push(DrawItem { shape: part.shape, position: c + rot * part.offset, rotation: rot * part.rot, scale: part.size, color: part.color, glow: 0.0, pattern: part.pattern });
+                items.push(DrawItem {
+                    shape: part.shape,
+                    position: c + rot * part.offset,
+                    rotation: rot * part.rot,
+                    scale: part.size,
+                    color: part.color,
+                    glow: 0.0,
+                    pattern: part.pattern,
+                });
             }
             return;
         }
@@ -831,10 +865,15 @@ impl Player {
                 items.push(DrawItem::new(Shape::Ball, head + Vec3::Y * 0.09, rot, Vec3::new(0.24, 0.12, 0.24), rgb(0xd64545)));
                 items.push(DrawItem::new(Shape::Box, head + rot * Vec3::new(0.0, 0.07, -0.13), rot, Vec3::new(0.18, 0.02, 0.1), rgb(0xd64545)));
             }
-            "shades" => items.push(DrawItem::new(Shape::Box, head + rot * Vec3::new(0.0, 0.02, 0.105), rot, Vec3::new(0.2, 0.05, 0.02), rgb(0x0a0a0a)).glow(0.1)),
+            "shades" => {
+                items.push(DrawItem::new(Shape::Box, head + rot * Vec3::new(0.0, 0.02, 0.105), rot, Vec3::new(0.2, 0.05, 0.02), rgb(0x0a0a0a)).glow(0.1))
+            }
             "cone" => items.push(DrawItem::new(Shape::Cone, head + Vec3::Y * 0.26, rot, Vec3::new(0.26, 0.42, 0.26), rgb(0xff6a13))),
             "vest" => items.push(DrawItem::new(Shape::Box, self.pos + Vec3::Y * 1.3, rot, Vec3::new(0.38, 0.4, 0.235), rgb(0xd9ff1a)).glow(0.25)),
-            "chain" => items.push(DrawItem::new(Shape::Box, self.pos + Vec3::Y * 1.42 + rot * Vec3::new(0.0, 0.0, 0.115), rot, Vec3::new(0.2, 0.03, 0.01), rgb(0xf2c84b)).glow(0.3)),
+            "chain" => items.push(
+                DrawItem::new(Shape::Box, self.pos + Vec3::Y * 1.42 + rot * Vec3::new(0.0, 0.0, 0.115), rot, Vec3::new(0.2, 0.03, 0.01), rgb(0xf2c84b))
+                    .glow(0.3),
+            ),
             "halo" => items.push(DrawItem::new(Shape::Cylinder, head + Vec3::Y * 0.28, rot, Vec3::new(0.3, 0.03, 0.3), rgb(0xffe27a)).glow(0.9)),
             _ => {}
         }
@@ -861,7 +900,13 @@ impl Player {
             for side in [-1.0f32, 1.0] {
                 let sh = self.pos + Vec3::Y * 1.47 + rot * Vec3::new(0.24 * side, 0.0, 0.0);
                 let q = rot * Quat::from_rotation_x(-FRAC_PI_2 * 0.9);
-                items.push(DrawItem::new(Shape::Capsule { half_height: 0.22, radius: 0.05 }, sh + q * Vec3::new(0.0, -0.27, 0.0), q, Vec3::ONE, self.look.shirt));
+                items.push(DrawItem::new(
+                    Shape::Capsule { half_height: 0.22, radius: 0.05 },
+                    sh + q * Vec3::new(0.0, -0.27, 0.0),
+                    q,
+                    Vec3::ONE,
+                    self.look.shirt,
+                ));
             }
         }
     }

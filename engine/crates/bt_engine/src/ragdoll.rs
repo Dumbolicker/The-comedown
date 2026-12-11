@@ -21,7 +21,10 @@ pub enum PartShape {
     /// Half extents of a box.
     Box(Vec3),
     /// A capsule along the part's local Y axis: half height of the straight section and radius.
-    Capsule { half_height: f32, radius: f32 },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
     Ball(f32),
 }
 
@@ -50,10 +53,25 @@ impl Ragdoll {
             Spec { name: "pelvis", shape: PartShape::Box(Vec3::new(0.16, 0.09, 0.10)), center: Vec3::new(0.0, 0.98, 0.0), mass_fraction: 0.142 },
             Spec { name: "chest", shape: PartShape::Box(Vec3::new(0.18, 0.22, 0.11)), center: Vec3::new(0.0, 1.31, 0.0), mass_fraction: 0.355 },
             Spec { name: "head", shape: PartShape::Ball(0.11), center: Vec3::new(0.0, 1.66, 0.0), mass_fraction: 0.081 },
-            Spec { name: "upper arm L", shape: PartShape::Capsule { half_height: 0.10, radius: 0.05 }, center: Vec3::new(0.25, 1.36, 0.0), mass_fraction: 0.028 },
-            Spec { name: "upper arm R", shape: PartShape::Capsule { half_height: 0.10, radius: 0.05 }, center: Vec3::new(-0.25, 1.36, 0.0), mass_fraction: 0.028 },
+            Spec {
+                name: "upper arm L",
+                shape: PartShape::Capsule { half_height: 0.10, radius: 0.05 },
+                center: Vec3::new(0.25, 1.36, 0.0),
+                mass_fraction: 0.028,
+            },
+            Spec {
+                name: "upper arm R",
+                shape: PartShape::Capsule { half_height: 0.10, radius: 0.05 },
+                center: Vec3::new(-0.25, 1.36, 0.0),
+                mass_fraction: 0.028,
+            },
             Spec { name: "forearm L", shape: PartShape::Capsule { half_height: 0.10, radius: 0.04 }, center: Vec3::new(0.25, 1.06, 0.0), mass_fraction: 0.022 },
-            Spec { name: "forearm R", shape: PartShape::Capsule { half_height: 0.10, radius: 0.04 }, center: Vec3::new(-0.25, 1.06, 0.0), mass_fraction: 0.022 },
+            Spec {
+                name: "forearm R",
+                shape: PartShape::Capsule { half_height: 0.10, radius: 0.04 },
+                center: Vec3::new(-0.25, 1.06, 0.0),
+                mass_fraction: 0.022,
+            },
             Spec { name: "thigh L", shape: PartShape::Capsule { half_height: 0.15, radius: 0.07 }, center: Vec3::new(0.10, 0.68, 0.0), mass_fraction: 0.100 },
             Spec { name: "thigh R", shape: PartShape::Capsule { half_height: 0.15, radius: 0.07 }, center: Vec3::new(-0.10, 0.68, 0.0), mass_fraction: 0.100 },
             Spec { name: "shin L", shape: PartShape::Capsule { half_height: 0.15, radius: 0.055 }, center: Vec3::new(0.10, 0.25, 0.0), mass_fraction: 0.061 },
@@ -71,11 +89,7 @@ impl Ragdoll {
             .friction(0.8)
             .active_events(ActiveEvents::CONTACT_FORCE_EVENTS)
             .contact_force_event_threshold(1.0);
-            let body = RigidBodyBuilder::dynamic()
-                .translation(feet + s.center)
-                .linear_damping(0.05)
-                .angular_damping(0.4)
-                .ccd_enabled(true);
+            let body = RigidBodyBuilder::dynamic().translation(feet + s.center).linear_damping(0.05).angular_damping(0.4).ccd_enabled(true);
             let (body, _) = physics.world.insert(body, collider);
             parts.push(Part { name: s.name, body, shape: s.shape });
         }
@@ -234,8 +248,10 @@ mod tests {
         let speed = r.max_speed(&p);
         let total_mass: f32 = r.parts.iter().map(|part| p.mass(part.body)).sum();
         let lowest = r.parts.iter().map(|part| p.pose(part.body).0.y).fold(f32::MAX, f32::min);
-        println!("limp drop: {total_mass:.1} kg, worst joint gap {:.1} mm, fastest part after 6 s {speed:.3} m/s, lowest part y {lowest:.2} m",
-                 worst_gap * 1000.0);
+        println!(
+            "limp drop: {total_mass:.1} kg, worst joint gap {:.1} mm, fastest part after 6 s {speed:.3} m/s, lowest part y {lowest:.2} m",
+            worst_gap * 1000.0
+        );
         assert!((total_mass - MASS).abs() < 0.5);
         assert!(worst_gap < 0.05, "joints opened by {worst_gap} m");
         assert!(speed < 0.2, "still moving at {speed} m/s");

@@ -58,7 +58,15 @@ fn tackle_knocks_down_a_walker() {
     let mut a = app(3);
     let mut hit = 0;
     for attempt in 0..4 {
-        let (i, pos, yaw) = a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).map(|(i, p)| (i, p.pos, p.yaw)).nth(attempt).expect("a walker");
+        let (i, pos, yaw) = a
+            .people
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone)
+            .map(|(i, p)| (i, p.pos, p.yaw))
+            .nth(attempt)
+            .expect("a walker");
         // 2.4 m behind them on the path they're walking
         let back = pos - Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 2.4;
         place(&mut a, back, yaw_to(back, pos));
@@ -78,7 +86,8 @@ fn tackle_knocks_down_a_walker() {
 #[test]
 fn thrown_props_break_condemned_walls_and_the_body_does_not() {
     let mut a = app(5);
-    let (si, center) = a.world.structures.iter().enumerate().find(|(_, s)| s.condemned && !s.walls.is_empty()).map(|(i, s)| (i, s.center)).expect("a condemned structure");
+    let (si, center) =
+        a.world.structures.iter().enumerate().find(|(_, s)| s.condemned && !s.walls.is_empty()).map(|(i, s)| (i, s.center)).expect("a condemned structure");
     // the nearest standing panel of its first wall, and a spot 3.5 m out from it
     let wall = &a.world.structures[si].walls[0].wall;
     let panel = wall.panels.iter().find(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0).expect("a panel");
@@ -101,7 +110,15 @@ fn thrown_props_break_condemned_walls_and_the_body_does_not() {
 
     // 2. a 30 kg crate thrown at it: something breaks
     place(&mut a, stand, yaw_to(stand, ppos));
-    let crate_i = a.world.props.iter().enumerate().filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable).map(|(i, _)| i).min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32).expect("a liftable prop");
+    let crate_i = a
+        .world
+        .props
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable)
+        .map(|(i, _)| i)
+        .min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32)
+        .expect("a liftable prop");
     let in_front = a.player.pos + a.player.forward() * 1.0 + Vec3::Y * 0.6;
     let body = a.world.props[crate_i].body;
     a.world.physics.world.bodies[body].set_translation(in_front, true);
@@ -113,7 +130,14 @@ fn thrown_props_break_condemned_walls_and_the_body_does_not() {
     a.player.look_pitch = 0.05;
     frames(&mut a, 90, &[], &["Mouse0"]);
     let after_throw = a.world.structures[si].walls.iter().map(|w| w.wall.standing()).sum::<usize>();
-    println!("throw: a {:.0} kg {} took {} panels out ({} -> {})", a.world.def_of(crate_i).mass, a.world.def_of(crate_i).name, after_body - after_throw, after_body, after_throw);
+    println!(
+        "throw: a {:.0} kg {} took {} panels out ({} -> {})",
+        a.world.def_of(crate_i).mass,
+        a.world.def_of(crate_i).name,
+        after_body - after_throw,
+        after_body,
+        after_throw
+    );
     assert!(after_throw < after_body, "a thrown {} should break a condemned wall", a.world.def_of(crate_i).name);
 }
 
@@ -185,7 +209,15 @@ fn jump_double_jump_and_the_flight_ceiling() {
 fn debug_tackle() {
     let mut a = app(3);
     for attempt in 0..4 {
-        let (i, pos, yaw) = a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).map(|(i, p)| (i, p.pos, p.yaw)).nth(attempt).unwrap();
+        let (i, pos, yaw) = a
+            .people
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone)
+            .map(|(i, p)| (i, p.pos, p.yaw))
+            .nth(attempt)
+            .unwrap();
         let back = pos - Vec3::new(yaw.sin(), 0.0, yaw.cos()) * 2.4;
         place(&mut a, back, yaw_to(back, pos));
         let p0 = a.people.list[i].pos;
@@ -198,7 +230,16 @@ fn debug_tackle() {
             let d = Vec3::new(p.pos.x - a.player.pos.x, 0.0, p.pos.z - a.player.pos.z).length();
             closest = closest.min(d);
             if f % 4 == 0 {
-                println!("   f{f}: player {:?} v {:?} tackle {:.2} | walker {:?} mode {:?} down {} | d {d:.2} dy {:.2}", a.player.pos, a.player.vel, a.player.tackle_t, p.pos, p.mode, p.down.is_some(), p.pos.y - a.player.pos.y);
+                println!(
+                    "   f{f}: player {:?} v {:?} tackle {:.2} | walker {:?} mode {:?} down {} | d {d:.2} dy {:.2}",
+                    a.player.pos,
+                    a.player.vel,
+                    a.player.tackle_t,
+                    p.pos,
+                    p.mode,
+                    p.down.is_some(),
+                    p.pos.y - a.player.pos.y
+                );
             }
         }
         println!("   closest {closest:.2}, knocked {}", a.people.list[i].down.is_some());
@@ -213,11 +254,22 @@ fn debug_throw() {
     let wall = &a.world.structures[si].walls[0].wall;
     let panel = wall.panels.iter().find(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0).unwrap();
     let (ppos, _) = a.world.physics.pose(panel.body);
-    println!("structure {} ({:?}) center {center:?}, panel at {ppos:?}, half {:?}, strength {:.0}, material {}", a.world.structures[si].name, a.world.structures[si].kind, panel.half, panel.strength, panel.material.name);
+    println!(
+        "structure {} ({:?}) center {center:?}, panel at {ppos:?}, half {:?}, strength {:.0}, material {}",
+        a.world.structures[si].name, a.world.structures[si].kind, panel.half, panel.strength, panel.material.name
+    );
     let out = Vec3::new(ppos.x - center.x, 0.0, ppos.z - center.z).normalize_or_zero();
     let stand = ppos + out * 3.5;
     place(&mut a, stand, yaw_to(stand, ppos));
-    let crate_i = a.world.props.iter().enumerate().filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable).map(|(i, _)| i).min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32).unwrap();
+    let crate_i = a
+        .world
+        .props
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| !p.gone && a.world.def_of(*i).liftable)
+        .map(|(i, _)| i)
+        .min_by_key(|&i| (a.world.def_of(i).mass - 30.0).abs() as i32)
+        .unwrap();
     let in_front = a.player.pos + a.player.forward() * 1.0 + Vec3::Y * 0.6;
     let body = a.world.props[crate_i].body;
     a.world.physics.world.bodies[body].set_translation(in_front, true);

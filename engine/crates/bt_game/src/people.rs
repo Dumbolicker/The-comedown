@@ -97,10 +97,23 @@ pub struct Person {
 #[derive(Clone, Debug)]
 pub enum PEv {
     /// Someone went down. `by_player`: the player's body did it; `prop`: something thrown or knocked.
-    Knocked { who: usize, role: Role, pos: Vec3, by_player: bool, prop: Option<usize>, speed: f32 },
-    Busted { by: usize },
-    DroneDown { pos: Vec3 },
-    Spotted { by: usize },
+    Knocked {
+        who: usize,
+        role: Role,
+        pos: Vec3,
+        by_player: bool,
+        prop: Option<usize>,
+        speed: f32,
+    },
+    Busted {
+        by: usize,
+    },
+    DroneDown {
+        pos: Vec3,
+    },
+    Spotted {
+        by: usize,
+    },
 }
 
 pub struct Drone {
@@ -165,7 +178,8 @@ impl People {
     pub fn new(world: &mut World, seed: u64, walkers: usize) -> Self {
         let mut kcc = KinematicCharacterController::default();
         kcc.offset = CharacterLength::Absolute(0.02);
-        kcc.autostep = Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.32), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false });
+        kcc.autostep =
+            Some(CharacterAutostep { max_height: CharacterLength::Absolute(0.32), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false });
         kcc.snap_to_ground = Some(CharacterLength::Absolute(0.3));
         kcc.max_slope_climb_angle = 50f32.to_radians();
         let mut p = People {
@@ -915,7 +929,12 @@ mod tests {
         let walkers: Vec<usize> = (0..people.list.len()).filter(|&i| people.list[i].role == Role::Walker).collect();
         let moved: Vec<f32> = walkers.iter().map(|&i| people.list[i].pos.distance(start[i])).collect();
         let mean = moved.iter().sum::<f32>() / moved.len() as f32;
-        println!("{} walkers, {} residents: mean distance in 5 s {mean:.1} m ({:.2} m/s); tick {ms:.2} ms", walkers.len(), people.count(Role::Resident), mean / 5.0);
+        println!(
+            "{} walkers, {} residents: mean distance in 5 s {mean:.1} m ({:.2} m/s); tick {ms:.2} ms",
+            walkers.len(),
+            people.count(Role::Resident),
+            mean / 5.0
+        );
         assert!(mean / 5.0 > 0.6 && mean / 5.0 < 1.8, "walkers move at {} m/s", mean / 5.0);
         // knock one down, see them fly and get back up
         let i = walkers[0];

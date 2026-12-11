@@ -52,15 +52,87 @@ pub struct Sub {
 
 /// The nine stashes. All satire; every effect is invented.
 pub const SUBS: [Sub; 9] = [
-    Sub { name: "COKE", category: "Stimulant", fx: Fx::Ffwd, label: "FAST FORWARD", time: 12.0, dur: 8.0, color: 0xf2f2f2, blurb: "you ×1.85, the world ×0.32" },
-    Sub { name: "XANAX", category: "Depressant", fx: Fx::Jelly, label: "JELLY LEGS", time: 10.0, dur: 9.0, color: 0x6fb7e6, blurb: "bump anything and you spiral; slower drain" },
-    Sub { name: "BLOTTER", category: "Hallucinogen", fx: Fx::Kalei, label: "KALEIDOSCOPE", time: 11.0, dur: 10.0, color: 0xe86bd0, blurb: "the colours go; chaos counts ×1.5" },
+    Sub {
+        name: "COKE",
+        category: "Stimulant",
+        fx: Fx::Ffwd,
+        label: "FAST FORWARD",
+        time: 12.0,
+        dur: 8.0,
+        color: 0xf2f2f2,
+        blurb: "you ×1.85, the world ×0.32",
+    },
+    Sub {
+        name: "XANAX",
+        category: "Depressant",
+        fx: Fx::Jelly,
+        label: "JELLY LEGS",
+        time: 10.0,
+        dur: 9.0,
+        color: 0x6fb7e6,
+        blurb: "bump anything and you spiral; slower drain",
+    },
+    Sub {
+        name: "BLOTTER",
+        category: "Hallucinogen",
+        fx: Fx::Kalei,
+        label: "KALEIDOSCOPE",
+        time: 11.0,
+        dur: 10.0,
+        color: 0xe86bd0,
+        blurb: "the colours go; chaos counts ×1.5",
+    },
     Sub { name: "SALTS", category: "Inhalant", fx: Fx::Float, label: "BALLOON FLOAT", time: 9.0, dur: 9.0, color: 0xa6f0ff, blurb: "0.2× gravity" },
-    Sub { name: "HENNY", category: "Numbing", fx: Fx::Jugg, label: "JUGGERNAUT", time: 10.0, dur: 7.0, color: 0xc77a2a, blurb: "plow through walls; no busts; you sway" },
-    Sub { name: "BADDERALL", category: "Energy-crash", fx: Fx::Glitch, label: "GLITCH STUTTER", time: 10.0, dur: 8.0, color: 0xff8a3d, blurb: "freeze, then snap ahead" },
-    Sub { name: "ECSTASY", category: "Euphoric", fx: Fx::Magnet, label: "MAGNET HANDS", time: 11.0, dur: 9.0, color: 0xff6fa8, blurb: "loose things fly to you" },
-    Sub { name: "SALVIA", category: "Dissociative", fx: Fx::Object, label: "INANIMATE", time: 13.0, dur: 15.0, color: 0x7bd67b, blurb: "you're furniture; the world ×2.6; cops can't see you" },
-    Sub { name: "JOINT", category: "Cannabis", fx: Fx::Focus, label: "TUNNEL VISION", time: 10.0, dur: 14.0, color: 0x5fae4a, blurb: "narrow view; throws and tackles lock on" },
+    Sub {
+        name: "HENNY",
+        category: "Numbing",
+        fx: Fx::Jugg,
+        label: "JUGGERNAUT",
+        time: 10.0,
+        dur: 7.0,
+        color: 0xc77a2a,
+        blurb: "plow through walls; no busts; you sway",
+    },
+    Sub {
+        name: "BADDERALL",
+        category: "Energy-crash",
+        fx: Fx::Glitch,
+        label: "GLITCH STUTTER",
+        time: 10.0,
+        dur: 8.0,
+        color: 0xff8a3d,
+        blurb: "freeze, then snap ahead",
+    },
+    Sub {
+        name: "ECSTASY",
+        category: "Euphoric",
+        fx: Fx::Magnet,
+        label: "MAGNET HANDS",
+        time: 11.0,
+        dur: 9.0,
+        color: 0xff6fa8,
+        blurb: "loose things fly to you",
+    },
+    Sub {
+        name: "SALVIA",
+        category: "Dissociative",
+        fx: Fx::Object,
+        label: "INANIMATE",
+        time: 13.0,
+        dur: 15.0,
+        color: 0x7bd67b,
+        blurb: "you're furniture; the world ×2.6; cops can't see you",
+    },
+    Sub {
+        name: "JOINT",
+        category: "Cannabis",
+        fx: Fx::Focus,
+        label: "TUNNEL VISION",
+        time: 10.0,
+        dur: 14.0,
+        color: 0x5fae4a,
+        blurb: "narrow view; throws and tackles lock on",
+    },
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -769,7 +841,19 @@ mod tests {
         let mut r = Run::new(3, 0);
         r.points = 80_000;
         r.elapsed = 200.0;
-        r.stats = Stats { knockdowns: 30, windows: 30, stashes: 9, booms: 5, max_stars: 5, fly: 30.0, fires: 10, cops_down: 4, thrown: 25, collapses: 2, ..Default::default() };
+        r.stats = Stats {
+            knockdowns: 30,
+            windows: 30,
+            stashes: 9,
+            booms: 5,
+            max_stars: 5,
+            fly: 30.0,
+            fires: 10,
+            cops_down: 4,
+            thrown: 25,
+            collapses: 2,
+            ..Default::default()
+        };
         let dep = r.finish(&mut p, 20_000);
         assert_eq!(dep, 1000, "10% of Ð10,000");
         assert_eq!(p.chrome, 1000);

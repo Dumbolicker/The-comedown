@@ -379,11 +379,23 @@ fn settings(m: &mut M, app: &mut App, w: f32, h: f32) {
             }
             y += 38.0;
             let avg = app.governor.average_ms();
-            m.ui.text(x, y + 4.0, 13.0, Rgba(200, 204, 210, 255), &format!("{:.1} ms a frame · render scale now {:.0}%", avg, app.quality().render_scale * 100.0), Align::Left);
+            m.ui.text(
+                x,
+                y + 4.0,
+                13.0,
+                Rgba(200, 204, 210, 255),
+                &format!("{:.1} ms a frame · render scale now {:.0}%", avg, app.quality().render_scale * 100.0),
+                Align::Left,
+            );
             y += 26.0;
         }
         1 => {
-            let rows: [(&str, &mut f32); 4] = [("Master", &mut st.volumes.master), ("Music", &mut st.volumes.music), ("Effects", &mut st.volumes.sfx), ("Ambience", &mut st.volumes.ambience)];
+            let rows: [(&str, &mut f32); 4] = [
+                ("Master", &mut st.volumes.master),
+                ("Music", &mut st.volumes.music),
+                ("Effects", &mut st.volumes.sfx),
+                ("Ambience", &mut st.volumes.ambience),
+            ];
             for (label, v) in rows {
                 let d = m.row(x, y, cw, label, &pct(*v));
                 changed |= step(v, d, 0.05, 0.0, 1.0);
@@ -544,7 +556,14 @@ fn results(m: &mut M, app: &mut App, w: f32, h: f32) {
             let c = &DAILY_POOL[ci];
             let p = app.profile.daily.progress[k].min(c.target);
             let done = app.profile.daily.done[k];
-            m.ui.text(x, y, 14.0, if done { Rgba(125, 255, 176, 255) } else { Rgba::WHITE }, &format!("{} {} ({}/{})", if done { "✓" } else { "•" }, c.text, p, c.target), Align::Left);
+            m.ui.text(
+                x,
+                y,
+                14.0,
+                if done { Rgba(125, 255, 176, 255) } else { Rgba::WHITE },
+                &format!("{} {} ({}/{})", if done { "✓" } else { "•" }, c.text, p, c.target),
+                Align::Left,
+            );
             y += 22.0;
         }
         m.ui.text(x, y, 14.0, Rgba(210, 214, 220, 255), &format!("Daily streak: {}", app.profile.streak), Align::Left);

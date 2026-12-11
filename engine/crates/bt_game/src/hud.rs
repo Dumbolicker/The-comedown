@@ -59,7 +59,13 @@ pub fn draw(ui: &mut Ui, app: &App) {
     // the clock
     let shaking = r.clock < 8.0;
     let jx = if shaking { (t * 43.0).sin() * 2.5 } else { 0.0 };
-    let clock_c = if shaking { if (t * 6.0).sin() > 0.0 { RED } else { hex(0xffb0b0) } } else if r.overamped() { hex(0xffa040) } else { Rgba::WHITE };
+    let clock_c = if shaking {
+        if (t * 6.0).sin() > 0.0 { RED } else { hex(0xffb0b0) }
+    } else if r.overamped() {
+        hex(0xffa040)
+    } else {
+        Rgba::WHITE
+    };
     let size = if compact { 40.0 } else { 56.0 };
     ui.rect(w * 0.5 - 92.0, 8.0, 184.0, size + 26.0, INK);
     ui.text_shadow(w * 0.5 + jx, 10.0, size, clock_c, &format!("{:.1}", r.clock), Align::Center);

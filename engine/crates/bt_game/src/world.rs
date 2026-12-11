@@ -317,7 +317,14 @@ impl World {
                     Shape::Cylinder => ColliderBuilder::cylinder(l.size.y * 0.5, l.size.x * 0.5),
                     Shape::Wedge => {
                         let s = l.size * 0.5;
-                        let pts = [Vec3::new(-s.x, -s.y, -s.z), Vec3::new(s.x, -s.y, -s.z), Vec3::new(0.0, s.y, -s.z), Vec3::new(-s.x, -s.y, s.z), Vec3::new(s.x, -s.y, s.z), Vec3::new(0.0, s.y, s.z)];
+                        let pts = [
+                            Vec3::new(-s.x, -s.y, -s.z),
+                            Vec3::new(s.x, -s.y, -s.z),
+                            Vec3::new(0.0, s.y, -s.z),
+                            Vec3::new(-s.x, -s.y, s.z),
+                            Vec3::new(s.x, -s.y, s.z),
+                            Vec3::new(0.0, s.y, s.z),
+                        ];
                         ColliderBuilder::convex_hull(&pts).unwrap_or_else(|| ColliderBuilder::cuboid(s.x, s.y, s.z))
                     }
                     _ => ColliderBuilder::cuboid(l.size.x * 0.5, l.size.y * 0.5, l.size.z * 0.5),
@@ -333,7 +340,16 @@ impl World {
             if let Some(i) = spec.interior {
                 condemned_interiors.insert(i);
             }
-            structures.push(Structure { kind: spec.kind, name: spec.name.clone(), condemned: spec.condemned, walls, load, interior: spec.interior, center: spec.center, collapsed: false });
+            structures.push(Structure {
+                kind: spec.kind,
+                name: spec.name.clone(),
+                condemned: spec.condemned,
+                walls,
+                load,
+                interior: spec.interior,
+                center: spec.center,
+                collapsed: false,
+            });
         }
 
         // doors
@@ -906,11 +922,27 @@ impl World {
             let Some(pos) = self.burn_pos(b) else { continue };
             if self.rng.chance(0.35) {
                 let v = Vec3::new(self.rng.range(-0.3, 0.3), self.rng.range(1.2, 2.2), self.rng.range(-0.3, 0.3));
-                self.particle(Particle { pos: pos + Vec3::new(0.0, 0.3, 0.0), vel: v, life: 0.7, max: 0.7, size: 0.35, color: [1.0, 0.55, 0.1, 1.0], kind: PKind::Flame });
+                self.particle(Particle {
+                    pos: pos + Vec3::new(0.0, 0.3, 0.0),
+                    vel: v,
+                    life: 0.7,
+                    max: 0.7,
+                    size: 0.35,
+                    color: [1.0, 0.55, 0.1, 1.0],
+                    kind: PKind::Flame,
+                });
             }
             if self.rng.chance(0.12) {
                 let v = Vec3::new(self.rng.range(-0.2, 0.2), self.rng.range(1.0, 1.8), self.rng.range(-0.2, 0.2));
-                self.particle(Particle { pos: pos + Vec3::new(0.0, 0.8, 0.0), vel: v, life: 3.2, max: 3.2, size: 0.6, color: [0.18, 0.17, 0.16, 0.55], kind: PKind::Smoke });
+                self.particle(Particle {
+                    pos: pos + Vec3::new(0.0, 0.8, 0.0),
+                    vel: v,
+                    life: 3.2,
+                    max: 3.2,
+                    size: 0.6,
+                    color: [0.18, 0.17, 0.16, 0.55],
+                    kind: PKind::Smoke,
+                });
             }
             if spread_now {
                 self.ignite_near(pos, 1.5, 0.2);
@@ -1108,7 +1140,13 @@ impl World {
                     } else if fire < 0.0 {
                         color = darker(color, 0.25);
                     }
-                    items.push(DrawItem::new(Shape::Box, pos, rot, p.half * 2.0, color).pattern(if glass { Pattern::Plain } else { w.pattern }).glow(if fire > 0.0 { 0.25 } else { 0.0 }));
+                    items.push(
+                        DrawItem::new(Shape::Box, pos, rot, p.half * 2.0, color).pattern(if glass { Pattern::Plain } else { w.pattern }).glow(if fire > 0.0 {
+                            0.25
+                        } else {
+                            0.0
+                        }),
+                    );
                 }
             }
             if let Some(l) = &st.load {
@@ -1120,8 +1158,26 @@ impl World {
                 items.push(DrawItem::new(l.spec.shape, pos, rot, l.spec.size, l.spec.color).pattern(l.spec.pattern));
                 if st.kind == StructKind::WaterTower {
                     // a band and a little cap so it reads as a tank
-                    items.push(DrawItem::new(Shape::Cylinder, pos + rot * Vec3::new(0.0, l.spec.size.y * 0.15, 0.0), rot, Vec3::new(l.spec.size.x * 1.02, 0.25, l.spec.size.z * 1.02), rgb(0x7d8f9a)).pattern(Pattern::Metal));
-                    items.push(DrawItem::new(Shape::Cone, pos + rot * Vec3::new(0.0, l.spec.size.y * 0.5 + 0.6, 0.0), rot, Vec3::new(l.spec.size.x, 1.2, l.spec.size.z), rgb(0x6f8290)).pattern(Pattern::Metal));
+                    items.push(
+                        DrawItem::new(
+                            Shape::Cylinder,
+                            pos + rot * Vec3::new(0.0, l.spec.size.y * 0.15, 0.0),
+                            rot,
+                            Vec3::new(l.spec.size.x * 1.02, 0.25, l.spec.size.z * 1.02),
+                            rgb(0x7d8f9a),
+                        )
+                        .pattern(Pattern::Metal),
+                    );
+                    items.push(
+                        DrawItem::new(
+                            Shape::Cone,
+                            pos + rot * Vec3::new(0.0, l.spec.size.y * 0.5 + 0.6, 0.0),
+                            rot,
+                            Vec3::new(l.spec.size.x, 1.2, l.spec.size.z),
+                            rgb(0x6f8290),
+                        )
+                        .pattern(Pattern::Metal),
+                    );
                 }
             }
         }
@@ -1132,7 +1188,11 @@ impl World {
                 continue;
             }
             let c = hinge + rot * Vec3::new(d.spec.width * 0.5, d.spec.height * 0.5, 0.0);
-            items.push(DrawItem::new(Shape::Box, c, rot, Vec3::new(d.spec.width - 0.04, d.spec.height - 0.02, 0.05), d.spec.color).pattern(if d.spec.glass { Pattern::Plain } else { Pattern::Planks }));
+            items.push(DrawItem::new(Shape::Box, c, rot, Vec3::new(d.spec.width - 0.04, d.spec.height - 0.02, 0.05), d.spec.color).pattern(if d.spec.glass {
+                Pattern::Plain
+            } else {
+                Pattern::Planks
+            }));
             if !d.spec.glass {
                 let knob = hinge + rot * Vec3::new(d.spec.width - 0.12, 1.0, 0.0);
                 items.push(DrawItem::new(Shape::Ball, knob, rot, Vec3::new(0.07, 0.07, 0.13), rgb(0xc9a94a)).pattern(Pattern::Metal));
@@ -1229,7 +1289,10 @@ mod tests {
             w.step(1.0, &[]);
         }
         let step_ms = t1.elapsed().as_secs_f32() * 1000.0 / 60.0;
-        println!("world: built in {build_ms:.0} ms; {bodies} bodies, {colliders} colliders, {} props; {moving} moving after settling; idle step {step_ms:.2} ms", w.props.len());
+        println!(
+            "world: built in {build_ms:.0} ms; {bodies} bodies, {colliders} colliders, {} props; {moving} moving after settling; idle step {step_ms:.2} ms",
+            w.props.len()
+        );
         assert!(moving <= 2, "{moving} props still moving");
         assert!(step_ms < 12.0);
         // a propane blast next to a condemned structure breaks panels and lights things
@@ -1242,7 +1305,13 @@ mod tests {
             w.step(1.0, &[]);
         }
         let standing_after: usize = w.structures[si].walls.iter().map(|x| x.wall.standing()).sum();
-        println!("blast inside {}: panels {standing_before} -> {standing_after}, debris {}, burning {}, collapsed {}", w.structures[si].name, w.debris.len(), w.burns.len(), w.structures[si].collapsed);
+        println!(
+            "blast inside {}: panels {standing_before} -> {standing_after}, debris {}, burning {}, collapsed {}",
+            w.structures[si].name,
+            w.debris.len(),
+            w.burns.len(),
+            w.structures[si].collapsed
+        );
         assert!(standing_after < standing_before);
         assert!(w.debris.len() <= DEBRIS_CAP);
     }
