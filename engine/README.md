@@ -23,7 +23,7 @@ needs `rustup target add wasm32-unknown-unknown`, `wasm-bindgen-cli` 0.2.130 and
 | Action | Keys (rebindable in Settings) | Gamepad | Touch |
 | --- | --- | --- | --- |
 | Move | WASD or arrows | left stick | left side of the screen |
-| Look | mouse | right stick | drag on the right side |
+| Look | mouse (where a page can't capture the mouse, hold the right button and drag) | right stick | drag on the right side |
 | Jump (hold in the air to fly) | Space | A | JUMP |
 | Sprint | Left Shift | left trigger or L3 | |
 | Tackle, throw | left click or F | X or right trigger | TACKLE |
@@ -73,7 +73,7 @@ Final review, 11 December 2026, on a 4-core cloud machine with no GPU (Mesa llvm
 | Loudness | -23.1 to -23.4 LUFS integrated (target -24 +-2), 0 samples over full scale |
 | Bot anomalies (stuck, through the floor, not-a-number) | 0 on every seed |
 | Web download | 5.3 MB wasm, 2.1 MB gzipped; the game running 0.66 s after the page starts loading (desktop Chromium, software WebGL, local server) |
-| Tests | 19 engine and 37 game tests pass (2 long ones ignored by default) |
+| Tests | 19 engine and 38 game tests pass (2 long ones ignored by default) |
 
 ## Review bot
 

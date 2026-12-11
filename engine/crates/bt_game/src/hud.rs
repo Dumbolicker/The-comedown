@@ -177,8 +177,10 @@ pub fn draw(ui: &mut Ui, app: &App) -> Taken {
     let rx = w - 14.0;
     ui.rect(w - 230.0, 10.0, 220.0, 84.0, INK);
     taken.add([w - 230.0, 10.0, 220.0, 84.0]);
-    // feats and notes go down the right under the chaos panel (drawn later, kept clear now)
-    taken.add([w - 312.0, 104.0, 300.0, 58.0 * r.toasts.len() as f32]);
+    // feats and notes go down the right under the chaos panel (drawn later, kept clear now); a long note wraps, and its
+    // box grows to fit
+    let toast_h: Vec<f32> = r.toasts.iter().map(|t| 36.0 + ui.paragraph_height(12.0, 276.0, &t.body)).collect();
+    taken.add([w - 312.0, 104.0, 300.0, toast_h.iter().map(|h| h + 6.0).sum()]);
     ui.text(rx - 4.0, 13.0, 11.0, hex(0xc8ccd4), "CHAOS", Align::Right);
     ui.text_shadow(rx - 4.0, 26.0, 30.0, YELLOW, &commas(r.points), Align::Right);
     if r.chain > 1 {
@@ -298,15 +300,15 @@ pub fn draw(ui: &mut Ui, app: &App) -> Taken {
 
     // feats and notes
     let mut ty = 104.0;
-    for toast in &r.toasts {
+    for (toast, &th) in r.toasts.iter().zip(&toast_h) {
         let a = (toast.t * 2.0).clamp(0.0, 1.0);
         let tw = 300.0;
         let x = w - tw - 12.0;
-        ui.rect(x, ty, tw, 52.0, Rgba(13, 15, 20, (210.0 * a) as u8));
-        ui.rect(x, ty, 4.0, 52.0, hex(toast.color));
+        ui.rect(x, ty, tw, th, Rgba(13, 15, 20, (210.0 * a) as u8));
+        ui.rect(x, ty, 4.0, th, hex(toast.color));
         ui.text(x + 12.0, ty + 6.0, 15.0, Rgba(255, 255, 255, (255.0 * a) as u8), &toast.title, Align::Left);
-        ui.text(x + 12.0, ty + 28.0, 12.0, Rgba(210, 214, 220, (255.0 * a) as u8), &toast.body, Align::Left);
-        ty += 58.0;
+        ui.paragraph(x + 12.0, ty + 28.0, 12.0, 276.0, Rgba(210, 214, 220, (255.0 * a) as u8), &toast.body, Align::Left);
+        ty += th + 6.0;
     }
 
     // busted

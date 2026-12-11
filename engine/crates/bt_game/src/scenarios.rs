@@ -750,3 +750,27 @@ fn a_roof_coming_down_floors_the_player_and_he_gets_out() {
     assert!(fits, "he should get up somewhere he fits");
     assert!(walked > 2.0, "and walk away ({walked:.1} m)");
 }
+
+/// Notes in the top-right corner wrap instead of running off the screen: with the longest ones up at once (the hour
+/// reminder, the mouse-look hint and a feat), everything the interface draws stays inside a 1280 x 720 screen, and each
+/// note's box is tall enough for its lines.
+#[test]
+fn long_notes_wrap_inside_the_screen() {
+    let mut a = app(4);
+    frames(&mut a, 1, &[], &[]);
+    a.run.toast("You've played for an hour", "Stretch, drink some water, look at something far away.", 0x9ad0ff);
+    a.run.toast("Mouse look", "This page can't capture the mouse: hold the right button and drag to look.", 0x9ad0ff);
+    a.run.toast("FEAT: Thin Blue Linebacker", "Tackle a cop to the ground and keep running · +6 s", 0xffd34d);
+    let mut ui = bt_engine::ui::Ui::new();
+    ui.begin(1280, 720, 1.0);
+    crate::hud::draw(&mut ui, &a);
+    let right = ui.verts.iter().map(|v| v.pos[0]).fold(f32::MIN, f32::max);
+    let bottom = ui.verts.iter().map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+    println!("{} vertices; rightmost x {right:.1}, lowest y {bottom:.1}", ui.verts.len());
+    assert!(right <= 1280.0 && bottom <= 720.0, "something is drawn off the screen: x {right}, y {bottom}");
+    for t in &a.run.toasts {
+        let lines = ui.wrap(12.0, 276.0, &t.body);
+        assert!(lines.iter().all(|l| ui.text_width(12.0, l) <= 276.0), "{:?} doesn't fit", t.body);
+        println!("{:?}: {} lines", t.title, lines.len());
+    }
+}

@@ -27,6 +27,20 @@
   const loading = document.getElementById("bt-loading");
   const err = document.getElementById("bt-error");
   window.bt_state = () => { try { return JSON.parse(bt_state() || "{}"); } catch { return {}; } };
+  // a sandboxed frame refuses the pointer lock by throwing (or with a rejected promise); turn that into the standard
+  // error event instead of an uncaught error, and the game falls back to dragging with the right button to look
+  const lockFn = Element.prototype.requestPointerLock;
+  if (lockFn) {
+    Element.prototype.requestPointerLock = function (...args) {
+      try {
+        const p = lockFn.apply(this, args);
+        if (p && typeof p.catch === "function") p.catch(() => {});
+        return p;
+      } catch {
+        document.dispatchEvent(new Event("pointerlockerror"));
+      }
+    };
+  }
   canvas.addEventListener("pointerdown", () => canvas.focus());
   canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   try {

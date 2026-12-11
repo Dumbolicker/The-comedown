@@ -112,6 +112,13 @@ pub struct Shell {
     dpr: f32,
     size: (u32, u32),
     locked: bool,
+    /// Seconds left to see whether the browser granted a pointer-lock request (it answers later, or never).
+    lock_wait: f32,
+    /// The browser refused the lock (a sandboxed frame, or too soon after leaving it): look by dragging with the right
+    /// button until the next time play starts.
+    lock_refused: bool,
+    #[cfg(target_arch = "wasm32")]
+    lock_hint_shown: bool,
     sync: RenderSync,
     fullscreen: bool,
 }
@@ -134,6 +141,10 @@ impl Shell {
             dpr: 1.0,
             size: (1, 1),
             locked: false,
+            lock_wait: 0.0,
+            lock_refused: false,
+            #[cfg(target_arch = "wasm32")]
+            lock_hint_shown: false,
             sync: RenderSync::default(),
             fullscreen: false,
         }
@@ -213,6 +224,14 @@ impl Shell {
             return;
         }
         if on {
+            if cfg!(target_arch = "wasm32") {
+                // the browser grants or refuses the lock later (or not at all): `frame` follows what it did, and the
+                // browser hides the cursor itself while locked
+                if self.lock_wait <= 0.0 && w.set_cursor_grab(CursorGrabMode::Locked).is_ok() {
+                    self.lock_wait = 0.5;
+                }
+                return;
+            }
             let ok = w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
             if ok {
                 w.set_cursor_visible(false);
@@ -220,8 +239,11 @@ impl Shell {
             }
         } else {
             let _ = w.set_cursor_grab(CursorGrabMode::None);
-            w.set_cursor_visible(true);
+            if cfg!(not(target_arch = "wasm32")) {
+                w.set_cursor_visible(true);
+            }
             self.locked = false;
+            self.lock_wait = 0.0;
         }
     }
 
@@ -256,10 +278,30 @@ impl Shell {
         self.last = now;
         self.poll_pad();
         #[cfg(target_arch = "wasm32")]
-        if self.locked && !web_pointer_locked() {
-            // the browser let go of the pointer (Esc): pause like losing focus
-            self.locked = false;
-            self.app.focus_lost();
+        {
+            let now_locked = web_pointer_locked();
+            if self.locked && !now_locked {
+                // the browser let go of the pointer (Esc): pause like losing focus
+                self.locked = false;
+                self.app.focus_lost();
+            } else if self.lock_wait > 0.0 {
+                if now_locked {
+                    self.locked = true;
+                    self.lock_wait = 0.0;
+                } else {
+                    self.lock_wait -= dt;
+                    if self.lock_wait <= 0.0 {
+                        self.lock_refused = true;
+                        if !self.lock_hint_shown {
+                            self.lock_hint_shown = true;
+                            self.app.run.toast("Mouse look", "This page can't capture the mouse: hold the right button and drag to look.", 0x9ad0ff);
+                        }
+                    }
+                }
+            }
+        }
+        if self.app.screen != Screen::Play {
+            self.lock_refused = false;
         }
         self.raw.pointer_locked = self.locked;
         let (w, h) = self.size;
@@ -431,8 +473,8 @@ impl ApplicationHandler for Shell {
                         crate::menu::capture_key(&mut self.app, name);
                         return;
                     }
-                    // the browser only grants pointer lock from inside a click
-                    if self.app.screen == Screen::Play && !self.locked {
+                    // the browser only grants pointer lock from inside a click; if it refused, clicks are clicks again
+                    if self.app.screen == Screen::Play && !self.locked && !self.lock_refused {
                         self.set_lock(true);
                         if cfg!(target_arch = "wasm32") {
                             return; // this click only grabs the mouse
@@ -444,7 +486,16 @@ impl ApplicationHandler for Shell {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.raw.cursor = Some((position.x as f32 / self.dpr, position.y as f32 / self.dpr));
+                let at = (position.x as f32 / self.dpr, position.y as f32 / self.dpr);
+                // without the lock, dragging with the right button held looks around
+                if !self.locked
+                    && self.raw.held.contains("Mouse1")
+                    && let Some(was) = self.raw.cursor
+                {
+                    self.raw.drag_delta.0 += at.0 - was.0;
+                    self.raw.drag_delta.1 += at.1 - was.1;
+                }
+                self.raw.cursor = Some(at);
             }
             WindowEvent::CursorLeft { .. } => {
                 self.raw.cursor = None;
@@ -570,7 +621,7 @@ mod web {
         }
         let p = app.player.pos;
         let s = format!(
-            r#"{{"size":[{},{}],"dpr":{:.2},"surface":"{:?}","sel":{},"screen":"{:?}","clock":{:.2},"chaos":{},"stars":{},"fps":{:.1},"player":[{:.2},{:.2},{:.2}],"people":{},"stashes":{},"render_scale":{:.2},"device":"{:?}"}}"#,
+            r#"{{"size":[{},{}],"dpr":{:.2},"surface":"{:?}","sel":{},"screen":"{:?}","clock":{:.2},"chaos":{},"stars":{},"fps":{:.1},"player":[{:.2},{:.2},{:.2}],"people":{},"stashes":{},"render_scale":{:.2},"device":"{:?}","yaw":{:.3},"toasts":{}}}"#,
             size.0,
             size.1,
             dpr,
@@ -588,6 +639,8 @@ mod web {
             app.run.stashes.len(),
             app.quality().render_scale,
             app.device,
+            app.player.look_yaw,
+            app.run.toasts.len(),
         );
         STATE.with(|st| *st.borrow_mut() = s);
     }

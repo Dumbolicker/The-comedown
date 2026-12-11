@@ -207,6 +207,8 @@ pub struct RawInput {
     pub held: HashSet<String>,
     pub pressed: Vec<String>,
     pub mouse_delta: (f32, f32),
+    /// Cursor movement (logical pixels) while the right button is held without the pointer locked: drag to look.
+    pub drag_delta: (f32, f32),
     /// Cursor position in logical pixels.
     pub cursor: Option<(f32, f32)>,
     pub scroll: f32,
@@ -221,6 +223,7 @@ impl RawInput {
     pub fn end_frame(&mut self) {
         self.pressed.clear();
         self.mouse_delta = (0.0, 0.0);
+        self.drag_delta = (0.0, 0.0);
         self.scroll = 0.0;
         self.pad.pressed = 0;
         self.touches.clear();
@@ -444,6 +447,10 @@ pub fn controls(raw: &RawInput, binds: &Bindings, touch: &TouchPad, look_speed: 
     if raw.pointer_locked {
         yaw += raw.mouse_delta.0 * 0.0022 * look_speed;
         pitch -= raw.mouse_delta.1 * 0.0022 * look_speed * inv;
+    } else {
+        // dragging with the right button where the pointer can't be locked: about 1,260 px for a full turn
+        yaw += raw.drag_delta.0 * 0.005 * look_speed;
+        pitch -= raw.drag_delta.1 * 0.005 * look_speed * inv;
     }
     let curve = |v: f32| v * v.abs();
     yaw += curve(dead(p.rx)) * 3.0 * look_speed * dt;
