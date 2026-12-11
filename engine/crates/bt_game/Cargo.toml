@@ -1,0 +1,40 @@
+[package]
+name = "bt_game"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "borrowed_time"
+path = "src/main.rs"
+
+[dependencies]
+bt_engine = { path = "../bt_engine" }
+serde.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+glam.workspace = true
+winit.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+cpal.workspace = true
+gilrs.workspace = true
+pollster.workspace = true
+image.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { workspace = true, features = ["wasm-bindgen"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+console_error_panic_hook.workspace = true
+web-sys = { workspace = true, features = [
+  "Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Storage", "Location", "Navigator",
+  "Gamepad", "GamepadButton", "Performance", "CssStyleDeclaration", "DomRect", "Event", "EventTarget",
+  "KeyboardEvent", "MouseEvent", "PointerEvent", "TouchEvent", "TouchList", "Touch", "WheelEvent",
+  "FocusEvent", "VisibilityState", "AudioContext", "AudioContextState",
+] }

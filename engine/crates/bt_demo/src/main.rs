@@ -9,7 +9,7 @@ use std::time::Instant;
 use bt_engine::destruct::{self, Wall};
 use bt_engine::physics::{BodyType, Physics, Quat, RigidBodyHandle, Vec3};
 use bt_engine::ragdoll::{PartShape, Ragdoll};
-use bt_engine::render::{Camera, DrawItem, Renderer, Shape};
+use bt_engine::render::{Camera, DrawItem, Frame, PostFx, Renderer, Shape};
 
 /// sRGB hex colour to linear RGBA (the renderer lights in linear space).
 fn rgb(hex: u32) -> [f32; 4] {
@@ -93,14 +93,14 @@ impl Scene {
 
     fn draw_items(&self) -> Vec<DrawItem> {
         let mut items = vec![
-            DrawItem { shape: Shape::Box, position: Vec3::new(0.0, -0.05, 0.0), rotation: Quat::IDENTITY, scale: Vec3::new(120.0, 0.1, 120.0), color: rgb(0x6f9a4f) },
-            DrawItem { shape: Shape::Box, position: Vec3::new(0.0, -0.04, -2.0), rotation: Quat::IDENTITY, scale: Vec3::new(120.0, 0.1, 7.0), color: rgb(0x3a3a42) },
-            DrawItem { shape: Shape::Box, position: Vec3::new(0.0, -0.03, 1.8), rotation: Quat::IDENTITY, scale: Vec3::new(120.0, 0.1, 1.6), color: rgb(0xb5b0a6) },
+            DrawItem::new(Shape::Box, Vec3::new(0.0, -0.05, 0.0), Quat::IDENTITY, Vec3::new(120.0, 0.1, 120.0), rgb(0x6f9a4f)),
+            DrawItem::new(Shape::Box, Vec3::new(0.0, -0.04, -2.0), Quat::IDENTITY, Vec3::new(120.0, 0.1, 7.0), rgb(0x3a3a42)),
+            DrawItem::new(Shape::Box, Vec3::new(0.0, -0.03, 1.8), Quat::IDENTITY, Vec3::new(120.0, 0.1, 1.6), rgb(0xb5b0a6)),
         ];
         for (wall, color) in &self.walls {
             for p in wall.panels.iter().filter(|p| p.state != destruct::State::Broken) {
                 let (pos, rot) = self.physics.pose(p.body);
-                items.push(DrawItem { shape: Shape::Box, position: pos, rotation: rot, scale: p.half * 2.0, color: *color });
+                items.push(DrawItem::new(Shape::Box, pos, rot, p.half * 2.0, *color));
             }
         }
         for t in &self.things {
@@ -108,7 +108,7 @@ impl Scene {
                 continue;
             }
             let (pos, rot) = self.physics.pose(t.body);
-            items.push(DrawItem { shape: t.shape, position: pos, rotation: rot, scale: t.scale, color: t.color });
+            items.push(DrawItem::new(t.shape, pos, rot, t.scale, t.color));
         }
         let skin = rgb(0xe2b896);
         for part in &self.ragdoll.parts {
@@ -124,7 +124,7 @@ impl Scene {
                 PartShape::Ball(r) => (Shape::Ball, Vec3::splat(r * 2.0)),
                 PartShape::Capsule { half_height, radius } => (Shape::Capsule { half_height, radius }, Vec3::ONE),
             };
-            items.push(DrawItem { shape, position: pos, rotation: rot, scale, color });
+            items.push(DrawItem::new(shape, pos, rot, scale, color));
         }
         items
     }
@@ -180,7 +180,9 @@ fn main() {
         if scene.physics.time >= shots[next] {
             let items = scene.draw_items();
             let s = Instant::now();
-            let img = renderer.render(&camera, &items);
+            let frame = Frame { camera, items: &items, lights: &[], post: PostFx::default(), ui: None, time: scene.physics.time };
+            let pixels = renderer.capture(&frame);
+            let img = image::RgbaImage::from_raw(renderer.width, renderer.height, pixels).expect("frame size");
             render_ms += s.elapsed().as_secs_f64() * 1000.0;
             frames += 1;
             let path = out.join(format!("frame_{}.png", next + 1));

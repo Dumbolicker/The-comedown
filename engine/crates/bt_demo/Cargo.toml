@@ -8,3 +8,4 @@ publish.workspace = true
 [dependencies]
 bt_engine = { path = "../bt_engine" }
 glam.workspace = true
+image.workspace = true

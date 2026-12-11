@@ -123,6 +123,41 @@ impl Physics {
         self.world.insert(body, collider)
     }
 
+    /// A dynamic box turned by `rot`.
+    pub fn add_box_rot(&mut self, center: Vec3, half: Vec3, rot: Quat, density: f32) -> (RigidBodyHandle, ColliderHandle) {
+        let body = RigidBodyBuilder::dynamic().pose(Pose::from_parts(center, rot)).ccd_enabled(true);
+        let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+            .density(density)
+            .friction(0.7)
+            .restitution(0.1)
+            .active_events(ActiveEvents::CONTACT_FORCE_EVENTS)
+            .contact_force_event_threshold(1.0);
+        self.world.insert(body, collider)
+    }
+
+    /// A fixed box turned by `rot` (a wall panel running in any direction).
+    pub fn add_fixed_box_rot(&mut self, center: Vec3, half: Vec3, rot: Quat, density: f32) -> (RigidBodyHandle, ColliderHandle) {
+        let body = RigidBodyBuilder::fixed().pose(Pose::from_parts(center, rot));
+        let collider = ColliderBuilder::cuboid(half.x, half.y, half.z)
+            .density(density)
+            .friction(0.8)
+            .active_events(ActiveEvents::CONTACT_FORCE_EVENTS)
+            .contact_force_event_threshold(1.0);
+        self.world.insert(body, collider)
+    }
+
+    /// Unbreakable scenery: a collider with no body (cheapest for the solver).
+    pub fn add_static_box(&mut self, center: Vec3, half: Vec3, rot: Quat) -> ColliderHandle {
+        let collider = ColliderBuilder::cuboid(half.x, half.y, half.z).position(Pose::from_parts(center, rot)).friction(0.8);
+        self.world.insert_collider(collider, None)
+    }
+
+    /// A static cylinder along Y (poles, tanks, trunks).
+    pub fn add_static_cylinder(&mut self, center: Vec3, half_height: f32, radius: f32) -> ColliderHandle {
+        let collider = ColliderBuilder::cylinder(half_height, radius).translation(center).friction(0.8);
+        self.world.insert_collider(collider, None)
+    }
+
     pub fn pose(&self, body: RigidBodyHandle) -> (Vec3, Quat) {
         let b = &self.world.bodies[body];
         (b.translation(), *b.rotation())

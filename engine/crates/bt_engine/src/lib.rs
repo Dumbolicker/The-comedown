@@ -1,11 +1,12 @@
-//! Borrowed Time's engine: fixed-step Rapier physics, an active ragdoll, breakable walls and a wgpu renderer.
-//! Original code (clean room): built from public documentation, physics and anthropometry tables, not from any game.
+//! Borrowed Time's own engine: physics (Rapier), an active ragdoll, breakable walls, navigation, a wgpu renderer with a
+//! UI layer, and a synthesizer for music and sound. Clean room: written from public documentation and physics.
 
+pub mod audio;
+pub mod clock;
 pub mod destruct;
+pub mod nav;
 pub mod physics;
 pub mod ragdoll;
 pub mod render;
-
-pub fn version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
-}
+pub mod rng;
+pub mod ui;
