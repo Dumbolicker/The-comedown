@@ -9,7 +9,8 @@ use crate::hud::{INK, YELLOW, star};
 use crate::input::{Action, MenuNav, key_name};
 use crate::player::{ITEMS, OUTFIT_PANTS, OUTFIT_SHIRTS, OUTFIT_SKINS};
 use crate::run::{DAILY_POOL, FEATS, dailies};
-use crate::settings::Preset;
+use crate::settings::{GRASS, Preset, SHAFTS, TEXTURES};
+use bt_engine::grade::Look;
 
 #[derive(Clone, Debug, Default)]
 pub struct MenuState {
@@ -113,6 +114,76 @@ impl<'a> M<'a> {
     fn ui_text_w(&mut self, s: &str) -> f32 {
         self.ui.text_width(16.0, s)
     }
+}
+
+/// A list taller than the space it has scrolls to keep the selected row, and the one after it, in view.
+struct Scroll {
+    first: usize,
+    top: f32,
+    bottom: f32,
+    row_h: f32,
+    offset: f32,
+    rows: usize,
+    k: usize,
+}
+
+impl Scroll {
+    fn new(m: &M, top: f32, bottom: f32, rows: usize, row_h: f32) -> Self {
+        let first = m.n;
+        let total = rows as f32 * row_h;
+        let room = (bottom - top).max(row_h);
+        let offset = if total <= room || m.sel < first {
+            0.0
+        } else {
+            let sel = (m.sel - first).min(rows.saturating_sub(1)) as f32;
+            ((sel + 2.0) * row_h - room).clamp(0.0, total - room)
+        };
+        // whole rows only
+        let offset = (offset / row_h).ceil() * row_h;
+        Scroll { first, top, bottom, row_h, offset, rows, k: 0 }
+    }
+
+    /// The next row's top, or None when it's scrolled out of view (it keeps its place in the selection order).
+    fn next(&mut self, m: &mut M) -> Option<f32> {
+        let y = self.top + self.k as f32 * self.row_h - self.offset;
+        self.k += 1;
+        if y < self.top - 0.5 || y + self.row_h - 4.0 > self.bottom + 0.5 {
+            m.n += 1;
+            return None;
+        }
+        Some(y)
+    }
+
+    /// Where the list's last shown row ends.
+    fn end(&self) -> f32 {
+        (self.top + self.rows as f32 * self.row_h - self.offset).min(self.bottom)
+    }
+
+    /// Marks rows hidden above or below.
+    fn arrows(&self, m: &mut M, x: f32) {
+        let _ = self.first;
+        let shown = ((self.bottom - self.top) / self.row_h).floor() as usize;
+        if self.offset > 0.0 {
+            m.ui.text(x, self.top - 16.0, 13.0, YELLOW, "▲", Align::Center);
+        }
+        if (self.offset / self.row_h) as usize + shown < self.rows {
+            m.ui.text(x, self.end() - 14.0, 13.0, YELLOW, "▼", Align::Center);
+        }
+    }
+}
+
+/// Which of a setting's steps a value is (the nearest).
+fn option(v: u32, opts: &[u32]) -> usize {
+    (0..opts.len()).min_by_key(|&i| (opts[i] as i64 - v as i64).abs()).unwrap_or(0)
+}
+
+/// The step `d` away from the value's, if there is one.
+fn pick(v: u32, opts: &[u32], d: i32) -> Option<u32> {
+    if d == 0 {
+        return None;
+    }
+    let i = (option(v, opts) as i32 + d).clamp(0, opts.len() as i32 - 1) as usize;
+    (opts[i] != v).then_some(opts[i])
 }
 
 fn pct(v: f32) -> String {
@@ -332,65 +403,127 @@ fn settings(m: &mut M, app: &mut App, w: f32, h: f32) {
     }
     let _ = on_tabs;
     y += 44.0;
+    let hdr = app.hdr;
     let st = &mut app.settings;
     let mut changed = false;
     match app.menu.tab {
         0 => {
             let presets = [Preset::Low, Preset::Medium, Preset::High, Preset::Ultra];
             let names = ["Low", "Medium", "High", "Ultra", "Custom"];
-            let pi = presets.iter().position(|p| *p == st.preset).unwrap_or(4);
-            let d = m.row(x, y, cw, "Quality preset", names[pi]);
-            if d != 0 {
-                let ni = if pi == 4 { 2 } else { ((pi as i32 + d).rem_euclid(4)) as usize };
-                st.apply_preset(presets[ni]);
-                changed = true;
+            let on_off = |b: bool| if b { "On" } else { "Off" };
+            const NO_HDR: &str = "Not on this device";
+            // room below for the frame-time line and the BACK button
+            let mut list = Scroll::new(m, y, h - 90.0, 14, 36.0);
+            if let Some(y) = list.next(m) {
+                let pi = presets.iter().position(|p| *p == st.preset).unwrap_or(4);
+                let d = m.row(x, y, cw, "Quality preset", names[pi]);
+                if d != 0 {
+                    let ni = if pi == 4 { 2 } else { ((pi as i32 + d).rem_euclid(4)) as usize };
+                    st.apply_preset(presets[ni]);
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let d = m.row(x, y, cw, "Automatic resolution", if st.auto_resolution { "On" } else { "Off" });
-            if d != 0 {
-                st.auto_resolution = !st.auto_resolution;
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Look", st.look().name);
+                if d != 0 {
+                    st.look = (st.look as i32 + d).rem_euclid(Look::PRESETS.len() as i32) as u32;
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let d = m.row(x, y, cw, "Render scale", &pct(st.render_scale));
-            if step(&mut st.render_scale, d, 0.05, 0.4, 1.0) {
-                st.touch_graphics();
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Automatic resolution", on_off(st.auto_resolution));
+                if d != 0 {
+                    st.auto_resolution = !st.auto_resolution;
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let shadow_opts = [0u32, 1024, 2048, 4096];
-            let si = shadow_opts.iter().position(|s| *s == st.shadows).unwrap_or(2);
-            let d = m.row(x, y, cw, "Shadows", ["Off", "1024", "2048", "4096"][si]);
-            if d != 0 {
-                st.shadows = shadow_opts[((si as i32 + d).clamp(0, 3)) as usize];
-                st.touch_graphics();
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Render scale", &pct(st.render_scale));
+                if step(&mut st.render_scale, d, 0.05, 0.4, 1.0) {
+                    st.touch_graphics();
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let d = m.row(x, y, cw, "Anti-aliasing", if st.anti_alias { "4×" } else { "Off" });
-            if d != 0 {
-                st.anti_alias = !st.anti_alias;
-                st.touch_graphics();
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let shadow_opts = [0u32, 1024, 2048, 4096];
+                let si = shadow_opts.iter().position(|s| *s == st.shadows).unwrap_or(2);
+                let d = m.row(x, y, cw, "Shadows", ["Off", "1024", "2048", "4096"][si]);
+                if d != 0 {
+                    st.shadows = shadow_opts[((si as i32 + d).clamp(0, 3)) as usize];
+                    st.touch_graphics();
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let d = m.row(x, y, cw, "Point lights", &st.lights.to_string());
-            if d != 0 {
-                st.lights = (st.lights as i32 + d).clamp(0, 8) as u32;
-                st.touch_graphics();
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Anti-aliasing", if st.anti_alias { "4×" } else { "Off" });
+                if d != 0 {
+                    st.anti_alias = !st.anti_alias;
+                    st.touch_graphics();
+                    changed = true;
+                }
             }
-            y += 38.0;
-            let d = m.row(x, y, cw, "Field of view", &format!("{:.0}°", st.fov));
-            changed |= step(&mut st.fov, d, 5.0, 55.0, 100.0);
-            y += 38.0;
-            let d = m.row(x, y, cw, "Fullscreen", if st.fullscreen { "On" } else { "Off" });
-            if d != 0 {
-                st.fullscreen = !st.fullscreen;
-                app.requests.fullscreen = Some(st.fullscreen);
-                changed = true;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Point lights", &st.lights.to_string());
+                if d != 0 {
+                    st.lights = (st.lights as i32 + d).clamp(0, 8) as u32;
+                    st.touch_graphics();
+                    changed = true;
+                }
             }
-            y += 38.0;
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Surface textures", ["Off", "Medium", "High"][option(st.textures, &TEXTURES)]);
+                if let Some(v) = pick(st.textures, &TEXTURES, d) {
+                    st.textures = v;
+                    st.touch_graphics();
+                    changed = true;
+                }
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Grass", ["Off", "Near", "Medium", "Far"][option(st.grass, &GRASS)]);
+                if let Some(v) = pick(st.grass, &GRASS, d) {
+                    st.grass = v;
+                    st.touch_graphics();
+                    changed = true;
+                }
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Bloom", if hdr { on_off(st.bloom) } else { NO_HDR });
+                if d != 0 && hdr {
+                    st.bloom = !st.bloom;
+                    st.touch_graphics();
+                    changed = true;
+                }
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Light shafts", if hdr { ["Off", "On", "High"][option(st.light_shafts, &SHAFTS)] } else { NO_HDR });
+                if let Some(v) = pick(st.light_shafts, &SHAFTS, if hdr { d } else { 0 }) {
+                    st.light_shafts = v;
+                    st.touch_graphics();
+                    changed = true;
+                }
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Reflections", if hdr { on_off(st.reflections) } else { NO_HDR });
+                if d != 0 && hdr {
+                    st.reflections = !st.reflections;
+                    st.touch_graphics();
+                    changed = true;
+                }
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Field of view", &format!("{:.0}°", st.fov));
+                changed |= step(&mut st.fov, d, 5.0, 55.0, 100.0);
+            }
+            if let Some(y) = list.next(m) {
+                let d = m.row(x, y, cw, "Fullscreen", on_off(st.fullscreen));
+                if d != 0 {
+                    st.fullscreen = !st.fullscreen;
+                    app.requests.fullscreen = Some(st.fullscreen);
+                    changed = true;
+                }
+            }
+            list.arrows(m, x + cw - 12.0);
+            y = list.end();
             let avg = app.governor.average_ms();
             m.ui.text(
                 x,

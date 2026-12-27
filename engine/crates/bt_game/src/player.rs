@@ -913,15 +913,7 @@ impl Player {
             let rot = Quat::from_rotation_y(self.yaw);
             let c = self.pos + Vec3::Y * d.half_height();
             for part in &d.parts {
-                items.push(DrawItem {
-                    shape: part.shape,
-                    position: c + rot * part.offset,
-                    rotation: rot * part.rot,
-                    scale: part.size,
-                    color: part.color,
-                    glow: 0.0,
-                    pattern: part.pattern,
-                });
+                items.push(part.item(c, rot).glow(0.0));
             }
             return;
         }
@@ -946,9 +938,11 @@ impl Player {
             "vest" => items.push(DrawItem::new(Shape::Box, self.pos + Vec3::Y * 1.3, rot, Vec3::new(0.38, 0.4, 0.235), rgb(0xd9ff1a)).glow(0.25)),
             "chain" => items.push(
                 DrawItem::new(Shape::Box, self.pos + Vec3::Y * 1.42 + rot * Vec3::new(0.0, 0.0, 0.115), rot, Vec3::new(0.2, 0.03, 0.01), rgb(0xf2c84b))
-                    .glow(0.3),
+                    .glow(0.1)
+                    .rough(0.25)
+                    .metal(1.0),
             ),
-            "halo" => items.push(DrawItem::new(Shape::Cylinder, head + Vec3::Y * 0.28, rot, Vec3::new(0.3, 0.03, 0.3), rgb(0xffe27a)).glow(0.9)),
+            "halo" => items.push(DrawItem::new(Shape::Cylinder, head + Vec3::Y * 0.28, rot, Vec3::new(0.3, 0.03, 0.3), rgb(0xffe27a)).glow(0.9).emit(1.5)),
             _ => {}
         }
         // whole-body poses: the dive, the superhero flight, the laced fold

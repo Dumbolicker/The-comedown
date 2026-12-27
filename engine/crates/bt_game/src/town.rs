@@ -251,7 +251,9 @@ impl B {
     /// Visible and solid; blocks walkers when `block` (low things like sidewalks don't).
     fn solid(&mut self, center: Vec3, size: Vec3, yaw: f32, color: [f32; 4], pattern: Pattern, block: bool) {
         let half = size * 0.5;
-        self.t.statics.push(DrawItem::new(Shape::Box, center, Quat::from_rotation_y(yaw), size, color).pattern(pattern));
+        // see-through solids are glass: glossy
+        let rough = if color[3] < 0.999 { 0.04 } else { 0.65 };
+        self.t.statics.push(DrawItem::new(Shape::Box, center, Quat::from_rotation_y(yaw), size, color).pattern(pattern).rough(rough));
         self.t.solids.push(Solid { center, half, yaw });
         if block {
             self.t.nav_blocks.push(Self::footprint(center, half, yaw));
@@ -281,7 +283,7 @@ impl B {
         let pole = rgb(0x3b3f45);
         self.column(Vec3::new(x, y + 2.6, z), 5.2, 0.07, pole, Pattern::Metal);
         self.deco(Vec3::new(x + dx * 0.5, y + 5.15, z + dz * 0.5), Vec3::new(0.12 + dx.abs() * 1.0, 0.1, 0.12 + dz.abs() * 1.0), pole, Pattern::Metal);
-        self.t.statics.push(DrawItem::cuboid(Vec3::new(x + dx * 1.0, y + 5.05, z + dz * 1.0), Vec3::new(0.45, 0.12, 0.25), rgb(0xfff3cf)).glow(0.6));
+        self.t.statics.push(DrawItem::cuboid(Vec3::new(x + dx * 1.0, y + 5.05, z + dz * 1.0), Vec3::new(0.45, 0.12, 0.25), rgb(0xfff3cf)).glow(0.6).emit(0.8));
     }
 
     fn sign_x(&mut self, at: Vec3, yaw: f32) {
@@ -349,7 +351,7 @@ impl B {
                 let center = w.start + along * ((c as f32) * w.panel.0 + len * 0.5) + Vec3::Y * ((row as f32 + 0.5) * w.panel.1);
                 let size = Vec3::new(len, w.panel.1, w.thickness);
                 if m.name == "glass" {
-                    self.t.statics.push(DrawItem::new(Shape::Box, center, Quat::from_rotation_y(w.yaw), size * Vec3::new(1.0, 1.0, 0.5), GLASS_TINT));
+                    self.t.statics.push(DrawItem::new(Shape::Box, center, Quat::from_rotation_y(w.yaw), size * Vec3::new(1.0, 1.0, 0.5), GLASS_TINT).rough(0.04));
                     self.t.solids.push(Solid { center, half: size * 0.5, yaw: w.yaw });
                     self.t.nav_blocks.push(Self::footprint(center, size * 0.5, w.yaw));
                 } else {
@@ -600,10 +602,10 @@ impl B {
     fn sidewalks(&mut self, x0: f32, z0: f32, x1: f32, z1: f32) {
         let c = rgb(0xb5b0a6);
         let y = CURB * 0.5;
-        self.solid(Vec3::new((x0 + x1) * 0.5, y, z0 + WALK * 0.5), Vec3::new(x1 - x0, CURB, WALK), 0.0, c, Pattern::Asphalt, false);
-        self.solid(Vec3::new((x0 + x1) * 0.5, y, z1 - WALK * 0.5), Vec3::new(x1 - x0, CURB, WALK), 0.0, c, Pattern::Asphalt, false);
-        self.solid(Vec3::new(x0 + WALK * 0.5, y, (z0 + z1) * 0.5), Vec3::new(WALK, CURB, z1 - z0 - 2.0 * WALK), 0.0, c, Pattern::Asphalt, false);
-        self.solid(Vec3::new(x1 - WALK * 0.5, y, (z0 + z1) * 0.5), Vec3::new(WALK, CURB, z1 - z0 - 2.0 * WALK), 0.0, c, Pattern::Asphalt, false);
+        self.solid(Vec3::new((x0 + x1) * 0.5, y, z0 + WALK * 0.5), Vec3::new(x1 - x0, CURB, WALK), 0.0, c, Pattern::Concrete, false);
+        self.solid(Vec3::new((x0 + x1) * 0.5, y, z1 - WALK * 0.5), Vec3::new(x1 - x0, CURB, WALK), 0.0, c, Pattern::Concrete, false);
+        self.solid(Vec3::new(x0 + WALK * 0.5, y, (z0 + z1) * 0.5), Vec3::new(WALK, CURB, z1 - z0 - 2.0 * WALK), 0.0, c, Pattern::Concrete, false);
+        self.solid(Vec3::new(x1 - WALK * 0.5, y, (z0 + z1) * 0.5), Vec3::new(WALK, CURB, z1 - z0 - 2.0 * WALK), 0.0, c, Pattern::Concrete, false);
         // walking loop along the middle of the sidewalk
         let m = WALK * 0.5;
         let corners = [Vec3::new(x0 + m, CURB, z0 + m), Vec3::new(x1 - m, CURB, z0 + m), Vec3::new(x1 - m, CURB, z1 - m), Vec3::new(x0 + m, CURB, z1 - m)];
@@ -652,12 +654,12 @@ impl B {
                 let (cz, face) = if side == 0 { (l[1] + d * 0.5, -1.0) } else { (l[3] - d * 0.5, 1.0) };
                 let col = rgb(*self.rng.pick(&facades));
                 let brick = self.rng.chance(0.55);
-                self.solid(Vec3::new(x + w * 0.5, h * 0.5, cz), Vec3::new(w - 0.2, h, d), 0.0, col, if brick { Pattern::Brick } else { Pattern::Plain }, true);
+                self.solid(Vec3::new(x + w * 0.5, h * 0.5, cz), Vec3::new(w - 0.2, h, d), 0.0, col, if brick { Pattern::Brick } else { Pattern::Plaster }, true);
                 // storefront glass and a sign over it
                 let fz = cz + face * (d * 0.5 + 0.02);
                 self.deco(Vec3::new(x + w * 0.5, 1.4, fz), Vec3::new(w - 1.4, 2.2, 0.06), [0.30, 0.42, 0.50, 1.0], Pattern::Plain);
                 self.t.statics.push(
-                    DrawItem::cuboid(Vec3::new(x + w * 0.5, 3.0, fz + face * 0.05), Vec3::new(w * 0.6, 0.6, 0.1), rgb(*self.rng.pick(&signs))).glow(0.45),
+                    DrawItem::cuboid(Vec3::new(x + w * 0.5, 3.0, fz + face * 0.05), Vec3::new(w * 0.6, 0.6, 0.1), rgb(*self.rng.pick(&signs))).glow(0.45).emit(0.9),
                 );
                 // upper windows
                 let floors = ((h - 3.6) / 3.0).floor().max(0.0) as usize;
@@ -715,9 +717,9 @@ impl B {
         });
         for k in [-1.0f32, 1.0] {
             let p = Vec3::new(px + k * 2.2, 0.0, pz);
-            self.solid(p + Vec3::new(0.0, 0.1, 0.0), Vec3::new(1.4, 0.2, 2.8), 0.0, rgb(0xcfcac0), Pattern::Asphalt, false);
+            self.solid(p + Vec3::new(0.0, 0.1, 0.0), Vec3::new(1.4, 0.2, 2.8), 0.0, rgb(0xcfcac0), Pattern::Concrete, false);
             self.solid(p + Vec3::new(0.0, 0.95, 0.0), Vec3::new(0.7, 1.5, 0.5), 0.0, rgb(0xc8312b), Pattern::Plain, true);
-            self.t.statics.push(DrawItem::cuboid(p + Vec3::new(0.0, 1.35, -0.26), Vec3::new(0.45, 0.3, 0.02), rgb(0x9fe0ff)).glow(0.5));
+            self.t.statics.push(DrawItem::cuboid(p + Vec3::new(0.0, 1.35, -0.26), Vec3::new(0.45, 0.3, 0.02), rgb(0x9fe0ff)).glow(0.5).emit(1.1).rough(0.08));
         }
         // the shop: walk in, buy time at the counter
         let sc = Vec3::new(cx + 3.0, 0.0, l[3] - 4.5);
@@ -725,7 +727,7 @@ impl B {
         let (w, d) = (9usize, 6usize);
         let (hw, hd) = (w as f32 * 0.5, d as f32 * 0.5);
         let col = rgb(0xece7dc);
-        let front = B::wall(&f, Vec3::new(-hw, 0.0, -hd), ALONG_PX, w, 3, (1.0, 1.0), 0.18, col, Pattern::Plain, |c, r| {
+        let front = B::wall(&f, Vec3::new(-hw, 0.0, -hd), ALONG_PX, w, 3, (1.0, 1.0), 0.18, col, Pattern::Plaster, |c, r| {
             if (c == 4) && r < 2 {
                 None
             } else if r < 2 && c != 0 && c != w - 1 {
@@ -734,9 +736,9 @@ impl B {
                 Some(destruct::BRICK)
             }
         });
-        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 3, (1.0, 1.0), 0.18, col, Pattern::Plain, |_, _| Some(destruct::BRICK));
-        let left = B::wall(&f, Vec3::new(-hw, 0.0, hd), ALONG_NZ, d, 3, (1.0, 1.0), 0.18, col, Pattern::Plain, |_, _| Some(destruct::BRICK));
-        let right = B::wall(&f, Vec3::new(hw, 0.0, -hd), ALONG_PZ, d, 3, (1.0, 1.0), 0.18, col, Pattern::Plain, |_, _| Some(destruct::BRICK));
+        let back = B::wall(&f, Vec3::new(hw, 0.0, hd), ALONG_NX, w, 3, (1.0, 1.0), 0.18, col, Pattern::Plaster, |_, _| Some(destruct::BRICK));
+        let left = B::wall(&f, Vec3::new(-hw, 0.0, hd), ALONG_NZ, d, 3, (1.0, 1.0), 0.18, col, Pattern::Plaster, |_, _| Some(destruct::BRICK));
+        let right = B::wall(&f, Vec3::new(hw, 0.0, -hd), ALONG_PZ, d, 3, (1.0, 1.0), 0.18, col, Pattern::Plaster, |_, _| Some(destruct::BRICK));
         for wsp in [front, back, left, right] {
             self.static_wall(&wsp);
         }
@@ -753,7 +755,7 @@ impl B {
         let roof = DrawItem::new(Shape::Box, f.p(0.0, 3.1, 0.0), Quat::from_rotation_y(PI), Vec3::new(w as f32 + 0.4, 0.2, d as f32 + 0.4), rgb(0x6d6f73));
         self.t.roofs.push((roof, interior));
         self.t.solids.push(Solid { center: roof.position, half: roof.scale * 0.5, yaw: 0.0 });
-        self.t.statics.push(DrawItem::cuboid(f.p(0.0, 3.5, -hd - 0.1), Vec3::new(5.5, 0.7, 0.15), rgb(0xffc43d)).glow(0.5));
+        self.t.statics.push(DrawItem::cuboid(f.p(0.0, 3.5, -hd - 0.1), Vec3::new(5.5, 0.7, 0.15), rgb(0xffc43d)).glow(0.5).emit(1.2));
         self.deco_yaw(Shape::Box, f.p(0.0, 0.02, 0.0), Vec3::new(w as f32 - 0.3, 0.04, d as f32 - 0.3), PI, rgb(0xdedad2), Pattern::Tile);
         self.t.doors.push(Door {
             hinge: f.p(-hw + 4.0, 0.0, -hd),
@@ -820,8 +822,8 @@ impl B {
         let cx = (l[0] + l[2]) * 0.5;
         let cz = (l[1] + l[3]) * 0.5;
         // paths
-        self.deco(Vec3::new(cx, 0.025, cz), Vec3::new(l[2] - l[0], 0.03, 1.6), rgb(0xc2b8a3), Pattern::Asphalt);
-        self.deco(Vec3::new(cx, 0.026, cz), Vec3::new(1.6, 0.03, l[3] - l[1]), rgb(0xc2b8a3), Pattern::Asphalt);
+        self.deco(Vec3::new(cx, 0.025, cz), Vec3::new(l[2] - l[0], 0.03, 1.6), rgb(0xc2b8a3), Pattern::Concrete);
+        self.deco(Vec3::new(cx, 0.026, cz), Vec3::new(1.6, 0.03, l[3] - l[1]), rgb(0xc2b8a3), Pattern::Concrete);
         // pond
         self.t.statics.push(DrawItem::new(
             Shape::Cylinder,
@@ -940,14 +942,14 @@ impl B {
         self.t.tower_rect = [cx - hw, cz - hd, cx + hw, cz + hd];
         self.t.tower_roof_y = top + 0.15;
         // shell: back and sides full height; the front (facing -z) has a 2.4 m glass double door in the lobby
-        self.solid(Vec3::new(cx, top * 0.5, cz + hd), Vec3::new(2.0 * hw, top, t), 0.0, shell, Pattern::Plain, true);
-        self.solid(Vec3::new(cx - hw, top * 0.5, cz), Vec3::new(t, top, 2.0 * hd), 0.0, shell, Pattern::Plain, true);
-        self.solid(Vec3::new(cx + hw, top * 0.5, cz), Vec3::new(t, top, 2.0 * hd), 0.0, shell, Pattern::Plain, true);
+        self.solid(Vec3::new(cx, top * 0.5, cz + hd), Vec3::new(2.0 * hw, top, t), 0.0, shell, Pattern::Concrete, true);
+        self.solid(Vec3::new(cx - hw, top * 0.5, cz), Vec3::new(t, top, 2.0 * hd), 0.0, shell, Pattern::Concrete, true);
+        self.solid(Vec3::new(cx + hw, top * 0.5, cz), Vec3::new(t, top, 2.0 * hd), 0.0, shell, Pattern::Concrete, true);
         let door_w = 2.4;
         let side_w = hw - door_w * 0.5;
         self.solid(Vec3::new(cx - hw + side_w * 0.5, 1.3, cz - hd), Vec3::new(side_w, 2.6, t * 0.5), 0.0, GLASS_TINT, Pattern::Plain, true);
         self.solid(Vec3::new(cx + hw - side_w * 0.5, 1.3, cz - hd), Vec3::new(side_w, 2.6, t * 0.5), 0.0, GLASS_TINT, Pattern::Plain, true);
-        self.solid(Vec3::new(cx, (2.6 + top) * 0.5, cz - hd), Vec3::new(2.0 * hw, top - 2.6, t), 0.0, shell, Pattern::Plain, true);
+        self.solid(Vec3::new(cx, (2.6 + top) * 0.5, cz - hd), Vec3::new(2.0 * hw, top - 2.6, t), 0.0, shell, Pattern::Concrete, true);
         // window bands on every side above the lobby
         for fl in 1..floors {
             let y = fl as f32 * fh + 1.6;
@@ -960,7 +962,7 @@ impl B {
                 self.deco(p, size, glass, Pattern::Plain);
             }
         }
-        self.t.statics.push(DrawItem::cuboid(Vec3::new(cx, 3.1, cz - hd - 0.2), Vec3::new(5.0, 0.5, 0.1), rgb(0x4ac2e8)).glow(0.5));
+        self.t.statics.push(DrawItem::cuboid(Vec3::new(cx, 3.1, cz - hd - 0.2), Vec3::new(5.0, 0.5, 0.1), rgb(0x4ac2e8)).glow(0.5).emit(1.2));
         let interior = self.t.interiors.len();
         self.t.interiors.push(Interior { name: "the tower lobby".into(), x0: cx - hw + t, z0: cz - hd + t, x1: cx + hw - t, z1: cz + hd - t, top });
         self.deco(Vec3::new(cx, 0.02, cz), Vec3::new(2.0 * hw - 0.4, 0.04, 2.0 * hd - 0.4), rgb(0xd8d4cc), Pattern::Tile);
@@ -1174,7 +1176,7 @@ pub fn build(seed: u64) -> Town {
         let [x0, z0, x1, z1] = rect;
         let lot = match kind {
             Kind::Res | Kind::Park | Kind::Trailer | Kind::Tower => (rgb(0x5f8a3e), Pattern::Grass),
-            Kind::Down | Kind::Gas | Kind::Plaza => (rgb(0xbdb7ab), Pattern::Asphalt),
+            Kind::Down | Kind::Gas | Kind::Plaza => (rgb(0xbdb7ab), Pattern::Concrete),
             Kind::Constr => (rgb(0x8a6e4e), Pattern::Asphalt),
         };
         b.deco(Vec3::new((x0 + x1) * 0.5, 0.005, (z0 + z1) * 0.5), Vec3::new(BLOCK - 0.05, 0.02, BLOCK - 0.05), lot.0, lot.1);

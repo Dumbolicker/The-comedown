@@ -1,11 +1,8 @@
 // The UI layer: pixel-space quads, colour from sRGB bytes, coverage from the font atlas (a white texel for solid
 // fills), premultiplied alpha over the finished frame.
 
+// The first field of the post pass's uniform, which the UI shares.
 struct Post {
-    a: vec4<f32>,
-    tint: vec4<f32>,
-    flash: vec4<f32>,
-    fx: vec4<f32>,
     out: vec4<f32>,    // x: 1 when the output needs manual sRGB encoding, yz: output size in pixels
 };
 

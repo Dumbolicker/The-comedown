@@ -524,6 +524,34 @@ pub fn blast_corner(w: &crate::world::World) -> Option<(Vec3, Vec3, Vec3, Vec3)>
     None
 }
 
+fn shots_taken(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "png")).count()).unwrap_or(0)
+}
+
+/// Settings with the keys of a JSON object put over them: a preset first (all of its values), then the other keys
+/// (graphics values make it Custom).
+fn apply_settings(base: &crate::settings::Settings, json: &str) -> Result<crate::settings::Settings, String> {
+    use crate::settings::{Preset, Settings};
+    let patch: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    let serde_json::Value::Object(mut patch) = patch else { return Err("not a JSON object".into()) };
+    let mut s = base.clone();
+    if let Some(p) = patch.remove("preset") {
+        let p: Preset = serde_json::from_value(p).map_err(|e| e.to_string())?;
+        s.apply_preset(p);
+    }
+    let graphics = ["render_scale", "shadows", "anti_alias", "lights", "bloom", "light_shafts", "reflections", "grass", "textures"];
+    let custom = graphics.iter().any(|k| patch.contains_key(*k));
+    let mut merged = serde_json::to_value(&s).map_err(|e| e.to_string())?;
+    if let serde_json::Value::Object(m) = &mut merged {
+        m.extend(patch);
+        if custom {
+            m.insert("preset".into(), "Custom".into());
+        }
+    }
+    let s: Settings = serde_json::from_value(merged).map_err(|e| e.to_string())?;
+    Ok(s.sanitized())
+}
+
 pub fn main(args: &[String]) {
     let out = PathBuf::from(args.first().map(String::as_str).unwrap_or("bot-out"));
     let get = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
@@ -564,6 +592,17 @@ pub fn main(args: &[String]) {
     let t_build = bt_engine::clock::now();
     let touch = args.iter().any(|a| a == "--touch");
     let mut app = App::new(Box::new(MemStore::default()), touch, false, seed);
+    if let Some(r) = &renderer {
+        app.hdr = r.hdr();
+    }
+    // `--settings '{"preset": "Low"}'` or `'{"bloom": false, "look": 2}'`: settings for the run (graphics values given
+    // without a preset make it Custom)
+    if let Some(json) = get("--settings") {
+        match apply_settings(&app.settings, &json) {
+            Ok(s) => app.settings = s,
+            Err(e) => println!("--settings ignored: {e}"),
+        }
+    }
     let build_ms = (bt_engine::clock::now() - t_build) * 1000.0;
     let mut raw = RawInput::default();
     let frame = |app: &mut App, raw: &RawInput| {
@@ -601,6 +640,53 @@ pub fn main(args: &[String]) {
     }
 
     // `--boom`: a propane tank by a building, filmed from 14 m at fixed times after it goes off, then stop
+    // `--showcase`: fixed views that show off one graphics feature each (a lawn, a wet street, the sun through the
+    // trees, glass and paint, the skyline), for before/after comparisons with `--settings`
+    if args.iter().any(|a| a == "--showcase") {
+        use crate::town::{BLOCK, Kind, ROAD};
+        app.settings.warning_seen = true;
+        app.profile.tutorial_done = true;
+        app.new_run();
+        app.run.clock = 200.0;
+        app.run.stashes.clear();
+        for _ in 0..60 {
+            frame(&mut app, &raw);
+        }
+        let blocks = app.world.town.blocks.clone();
+        let block = |want: &[Kind]| blocks.iter().find(|(_, k)| want.contains(k)).map(|(r, _)| *r);
+        let mut shots: Vec<(&str, Vec3, Vec3)> = Vec::new();
+        if let Some([x0, z0, x1, z1]) = block(&[Kind::Park, Kind::Res]) {
+            let c = Vec3::new((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5);
+            shots.push(("lawn", Vec3::new(x0 + 3.2, 1.0, z0 + 3.2), c + Vec3::Y * 0.2));
+        }
+        if let Some([x0, z0, _, z1]) = block(&[Kind::Down]) {
+            // down the street in front of the shops, low over the wet asphalt
+            let x = x0 - ROAD * 0.5;
+            shots.push(("street", Vec3::new(x, 0.8, z1 + 2.0), Vec3::new(x + 0.6, 0.6, z0 + 2.0)));
+        }
+        let sun = app.lighting.sun_dir;
+        let toward = Vec3::new(sun.x, 0.0, sun.z).normalize_or_zero();
+        if let Some([x0, z0, x1, z1]) = block(&[Kind::Park]) {
+            // into the sun through the park's trees
+            let c = Vec3::new((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5);
+            let eye = c - toward * (BLOCK * 0.45) + Vec3::Y * 1.6;
+            shots.push(("into_the_sun", eye, eye + toward * 20.0 + Vec3::Y * 7.0));
+        }
+        let [tx0, tz0, tx1, _] = app.world.town.tower_rect;
+        let tc = Vec3::new((tx0 + tx1) * 0.5, 0.0, tz0);
+        shots.push(("glass", tc + Vec3::new(-9.0, 1.7, -9.0), tc + Vec3::new(0.0, 2.5, 0.0)));
+        let spawn = app.world.town.spawn;
+        shots.push(("skyline", spawn + Vec3::new(-30.0, 26.0, -30.0), spawn + Vec3::new(10.0, 0.0, 10.0)));
+        for (name, eye, target) in shots {
+            app.camera_override = Some((eye, target));
+            for _ in 0..20 {
+                frame(&mut app, &raw);
+            }
+            shoot(&app, &format!("sc_{name}"), &mut renderer, &mut quality);
+        }
+        println!("showcase: {} shots", shots_taken(&out));
+        return;
+    }
     if args.iter().any(|a| a == "--boom") {
         app.settings.warning_seen = true;
         app.profile.tutorial_done = true;
@@ -710,13 +796,20 @@ pub fn main(args: &[String]) {
     for f in crate::run::FEATS.iter().step_by(3) {
         app.profile.feats.insert(f.name.to_string());
     }
-    for (s, name) in [(Screen::Feats, "02_feats"), (Screen::Outfit, "03_outfit"), (Screen::Dailies, "04_dailies")] {
+    for (s, name) in [(Screen::Feats, "02_feats"), (Screen::Outfit, "03_outfit"), (Screen::Dailies, "04_dailies"), (Screen::Settings, "05_settings")] {
         app.go(s);
         for _ in 0..20 {
             frame(&mut app, &raw);
         }
         shoot(&app, name, &mut renderer, &mut quality);
     }
+    // the last graphics row selected: on a short screen the list scrolls to it
+    app.menu.sel = app.menu.count.saturating_sub(1);
+    for _ in 0..3 {
+        frame(&mut app, &raw);
+    }
+    shoot(&app, "06_settings_end", &mut renderer, &mut quality);
+    app.go(Screen::Title);
     app.profile.feats.clear();
     app.go(Screen::Title);
     app.new_run();

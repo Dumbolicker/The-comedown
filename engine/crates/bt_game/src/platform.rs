@@ -333,6 +333,7 @@ impl Shell {
             if (r.width, r.height) != self.size {
                 r.resize(self.size.0, self.size.1);
             }
+            self.app.hdr = r.hdr();
             self.app.sync_renderer(r, &mut self.sync);
             r.present(&self.app.frame());
         }

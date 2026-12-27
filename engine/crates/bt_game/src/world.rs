@@ -230,7 +230,9 @@ fn darker(c: [f32; 4], k: f32) -> [f32; 4] {
 /// dense core and three wider, fainter shells instead. Each layer's alpha is `1 - (1 - a)^w` with the weights summing
 /// to 1, so the middle is exactly as opaque as one ball of alpha `a` while the rim fades to about a seventh of it.
 /// `seed` (any number that differs per puff) turns and squashes each one a little, so no two are perfect spheres.
+/// `glow` above 0.5 also gives off light (the hot part of a fireball), so it blooms.
 fn soft_puff(items: &mut Vec<DrawItem>, pos: Vec3, size: f32, squash: f32, color: [f32; 4], glow: f32, seed: f32) {
+    let emit = ((glow - 0.5) * 5.0).max(0.0);
     if color[3] <= 0.004 || size <= 0.0 {
         return;
     }
@@ -239,7 +241,7 @@ fn soft_puff(items: &mut Vec<DrawItem>, pos: Vec3, size: f32, squash: f32, color
     let clear = 1.0 - color[3].min(0.999);
     for (k, w) in [(0.5, 0.36), (0.72, 0.28), (0.94, 0.21), (1.15, 0.15)] {
         let a = 1.0 - clear.powf(w);
-        items.push(DrawItem::new(Shape::Ball, pos, rot, base * k, [color[0], color[1], color[2], a]).glow(glow));
+        items.push(DrawItem::new(Shape::Ball, pos, rot, base * k, [color[0], color[1], color[2], a]).glow(glow).emit(emit).rough(1.0));
     }
 }
 
@@ -1266,15 +1268,17 @@ impl World {
                 } else if p.fire > 0.0 {
                     color = mix(color, [0.9, 0.35, 0.08, 1.0], 0.35 + 0.2 * flicker);
                 }
-                items.push(DrawItem {
-                    shape: part.shape,
-                    position: pos + rot * part.offset,
-                    rotation: rot * part.rot,
-                    scale: part.size,
-                    color,
-                    glow: part.glow.max(if p.fire > 0.0 { 0.3 * flicker } else { 0.0 }),
-                    pattern: part.pattern,
-                });
+                let mut it = part.item(pos, rot);
+                it.color = color;
+                if p.fire > 0.0 {
+                    it.glow = it.glow.max(0.3 * flicker);
+                    it.emit = it.emit.max(0.5 * flicker);
+                }
+                if p.burnt {
+                    it.rough = 0.95;
+                    it.emit = 0.0;
+                }
+                items.push(it);
             }
         }
         // structures
@@ -1299,11 +1303,11 @@ impl World {
                         color = darker(color, 0.25);
                     }
                     items.push(
-                        DrawItem::new(Shape::Box, pos, rot, p.half * 2.0, color).pattern(if glass { Pattern::Plain } else { w.pattern }).glow(if fire > 0.0 {
-                            0.25
-                        } else {
-                            0.0
-                        }),
+                        DrawItem::new(Shape::Box, pos, rot, p.half * 2.0, color)
+                            .pattern(if glass { Pattern::Plain } else { w.pattern })
+                            .glow(if fire > 0.0 { 0.25 } else { 0.0 })
+                            .emit(if fire > 0.0 { 0.6 } else { 0.0 })
+                            .rough(if glass { 0.04 } else { 0.65 }),
                     );
                 }
             }
@@ -1346,14 +1350,12 @@ impl World {
                 continue;
             }
             let c = hinge + rot * Vec3::new(d.spec.width * 0.5, d.spec.height * 0.5, 0.0);
-            items.push(DrawItem::new(Shape::Box, c, rot, Vec3::new(d.spec.width - 0.04, d.spec.height - 0.02, 0.05), d.spec.color).pattern(if d.spec.glass {
-                Pattern::Plain
-            } else {
-                Pattern::Planks
-            }));
+            // a swinging door's grain swings with it
+            let leaf = DrawItem::new(Shape::Box, c, rot, Vec3::new(d.spec.width - 0.04, d.spec.height - 0.02, 0.05), d.spec.color).local();
+            items.push(if d.spec.glass { leaf.rough(0.04) } else { leaf.pattern(Pattern::Planks) });
             if !d.spec.glass {
                 let knob = hinge + rot * Vec3::new(d.spec.width - 0.12, 1.0, 0.0);
-                items.push(DrawItem::new(Shape::Ball, knob, rot, Vec3::new(0.07, 0.07, 0.13), rgb(0xc9a94a)).pattern(Pattern::Metal));
+                items.push(DrawItem::new(Shape::Ball, knob, rot, Vec3::new(0.07, 0.07, 0.13), rgb(0xc9a94a)).rough(0.3).metal(1.0));
             } else {
                 // a push bar
                 let bar = hinge + rot * Vec3::new(d.spec.width * 0.5, 1.05, 0.0);
@@ -1366,7 +1368,7 @@ impl World {
             if pos.distance_squared(cam) > far2 {
                 continue;
             }
-            items.push(DrawItem::new(Shape::Box, pos, rot, d.half * 2.0, d.color).pattern(d.pattern));
+            items.push(DrawItem::new(Shape::Box, pos, rot, d.half * 2.0, d.color).pattern(d.pattern).local());
         }
         // particles
         for p in &self.particles {
@@ -1389,12 +1391,12 @@ impl World {
                 PKind::Flame => {
                     let s = p.size * (1.0 - 0.7 * t);
                     let c = mix([1.0, 0.85, 0.3, 1.0], [0.9, 0.2, 0.05, 1.0], t);
-                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::new(s, s * 1.4, s), c).glow(1.0));
+                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::new(s, s * 1.4, s), c).glow(1.0).emit(2.5));
                 }
                 PKind::Flash => {
                     let s = p.size * (0.6 + 0.4 * t);
                     let a = (1.0 - t) * (1.0 - t);
-                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), [1.0, 0.95, 0.8, a]).glow(1.0));
+                    items.push(DrawItem::new(Shape::Ball, p.pos, Quat::IDENTITY, Vec3::splat(s), [1.0, 0.95, 0.8, a]).glow(1.0).emit(4.0));
                 }
                 PKind::Fireball => {
                     // grows fast, then cools: yellow-white, orange, deep red, soot; see-through as it thins out
@@ -1419,7 +1421,7 @@ impl World {
                     soft_puff(items, p.pos, s, 0.85, [p.color[0], p.color[1], p.color[2], a], 0.3, p.max * 17.0 + p.size);
                 }
                 PKind::Spark => {
-                    items.push(DrawItem::cuboid(p.pos, Vec3::splat(p.size), p.color).glow(1.0));
+                    items.push(DrawItem::cuboid(p.pos, Vec3::splat(p.size), p.color).glow(1.0).emit(3.0));
                 }
                 PKind::Shard => {
                     let rot = Quat::from_euler(glam::EulerRot::XYZ, p.life * 9.0, p.life * 5.0, 0.0);

@@ -129,6 +129,12 @@ pub struct App {
     latched: Controls,
     pub items: Vec<DrawItem>,
     pub lights: Vec<PointLight>,
+    /// What pushes the grass aside this frame (the player, people, props): position and radius.
+    pub pushers: Vec<(Vec3, f32)>,
+    /// A fixed camera (eye, target) in place of the game's own, for the review bot's showcase shots.
+    pub camera_override: Option<(Vec3, Vec3)>,
+    /// The renderer draws in high dynamic range, so bloom, light shafts and reflections are on offer.
+    pub hdr: bool,
     pub camera: Camera,
     pub post: PostFx,
     pub lighting: Lighting,
@@ -264,6 +270,9 @@ impl App {
             worry_t: 0.0,
             calls: Vec::new(),
             was_comedown: false,
+            pushers: Vec::new(),
+            camera_override: None,
+            hdr: true,
         }
     }
 
@@ -1021,7 +1030,9 @@ impl App {
     fn scene(&mut self, dt: f32) {
         let mods = self.run.mods();
         let playing = matches!(self.screen, Screen::Play | Screen::Pause | Screen::Results);
-        let (eye, target) = if playing {
+        let (eye, target) = if let Some(shot) = self.camera_override {
+            shot
+        } else if playing {
             self.play_camera(dt, &mods)
         } else if self.screen == Screen::Outfit {
             self.outfit_camera()
@@ -1042,10 +1053,30 @@ impl App {
         self.view_proj = vp;
         self.items.clear();
         self.lights.clear();
+        self.pushers.clear();
         self.inside = if playing { self.world.interior_at(self.player.pos + Vec3::Y * 1.0) } else { None };
         let hide_roof = self.inside;
         self.world.draw(&mut self.items, &mut self.lights, eye, hide_roof, self.time);
         self.people.draw(&self.world, &mut self.items, &mut self.lights, eye, self.time);
+        // the grass bends under feet, bodies and anything resting on it near the camera
+        let near = |p: Vec3| p.distance_squared(eye) < 30.0 * 30.0 && p.y < 2.5;
+        if playing && near(self.player.pos) {
+            self.pushers.push((self.player.pos, 0.55));
+        }
+        for person in &self.people.list {
+            if !person.gone && near(person.pos) {
+                self.pushers.push((person.pos, if person.down.is_some() { 0.9 } else { 0.5 }));
+            }
+        }
+        for prop in &self.world.props {
+            if prop.gone {
+                continue;
+            }
+            let pos = self.world.physics.pose(prop.body).0;
+            if near(pos) {
+                self.pushers.push((pos, if prop.kind == PropKind::Car { 2.3 } else { 0.6 }));
+            }
+        }
         if playing {
             let fp = self.player.first_person && self.player.flop.is_none() && !mods.object;
             let first = self.items.len();
@@ -1199,13 +1230,13 @@ impl App {
             };
             let tilt = if matches!(sub.fx, Fx::Focus) { Quat::from_rotation_z(1.2) } else { Quat::IDENTITY };
             c[3] = 1.0;
-            self.items.push(DrawItem::new(shape.0, at, rot * tilt, shape.1, c).glow(0.55));
+            self.items.push(DrawItem::new(shape.0, at, rot * tilt, shape.1, c).glow(0.55).emit(1.4).rough(0.3));
             // a soft beacon so stashes read from across the block
             let mut beam = c;
             beam[3] = 0.16;
-            self.items.push(DrawItem::new(Shape::Cylinder, s.pos + Vec3::Y * 3.0, Quat::IDENTITY, Vec3::new(0.5, 6.0, 0.5), beam).glow(1.0));
+            self.items.push(DrawItem::new(Shape::Cylinder, s.pos + Vec3::Y * 3.0, Quat::IDENTITY, Vec3::new(0.5, 6.0, 0.5), beam).glow(1.0).emit(0.8));
             self.items
-                .push(DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0));
+                .push(DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0).emit(1.2));
             near.push((s.pos.distance_squared(self.cam_eye), s.pos, c));
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1277,10 +1308,10 @@ impl App {
             if r.has(Fx::Kalei) {
                 p.hue_shift = if reduced { t * 0.3 } else { t * 1.6 };
                 p.wobble = if reduced { 0.25 } else { 0.7 };
-                p.saturation = 1.6;
+                p.saturation = 1.45;
             }
             if r.has(Fx::Magnet) {
-                p.saturation = p.saturation.max(1.35 + 0.25 * (t * 3.0).sin());
+                p.saturation = p.saturation.max(1.23 + 0.23 * (t * 3.0).sin());
                 p.vignette = 0.2;
             }
             if r.has(Fx::Glitch) {
@@ -1292,8 +1323,8 @@ impl App {
                 p.vignette = 0.65;
             }
             if r.has(Fx::Ffwd) {
-                p.saturation = p.saturation.max(1.3);
-                p.contrast = 0.35;
+                p.saturation = p.saturation.max(1.18);
+                p.contrast = 0.13;
                 p.tint = [0.9, 0.97, 1.12];
                 p.tint_amount = p.tint_amount.max(0.15);
             }
@@ -1303,7 +1334,7 @@ impl App {
                 p.wobble = p.wobble.max(0.15);
             }
             if r.has(Fx::Float) {
-                p.saturation = p.saturation.max(1.25);
+                p.saturation = p.saturation.max(1.14);
             }
             if r.comedown > 0.0 {
                 p.grey = 0.75;
@@ -1323,10 +1354,10 @@ impl App {
             }
             if r.overamped() {
                 p.vignette = p.vignette.max(0.45);
-                p.contrast = 0.4;
+                p.contrast = 0.18;
             }
             if mods.object {
-                p.saturation = 0.8;
+                p.saturation = 0.73;
             }
         }
         self.flash = (self.flash - dt * 1.8).max(0.0);
@@ -1382,7 +1413,15 @@ impl App {
 
     /// The frame for the renderer.
     pub fn frame(&self) -> Frame<'_> {
-        Frame { camera: self.camera, items: &self.items, lights: &self.lights, post: self.post, ui: self.ui.as_ref(), time: self.time }
+        Frame {
+            camera: self.camera,
+            items: &self.items,
+            lights: &self.lights,
+            post: self.post,
+            ui: self.ui.as_ref(),
+            time: self.time,
+            pushers: &self.pushers,
+        }
     }
 
     /// Brings a renderer up to date with this frame: the static scenery when the town changed, the quality, the light.
@@ -1396,6 +1435,7 @@ impl App {
             r.set_quality(q);
             sync.quality = Some(q);
         }
+        r.set_look(&self.settings.look());
         r.lighting = self.lighting;
     }
 

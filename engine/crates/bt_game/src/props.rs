@@ -2,7 +2,7 @@
 //! stack, topple and collide with rubble) drawn as a few primitives. Masses are typical real-world values.
 
 use bt_engine::physics::{Quat, Vec3};
-use bt_engine::render::{Pattern, Shape};
+use bt_engine::render::{DrawItem, Pattern, Shape};
 
 use crate::town::rgb;
 
@@ -43,11 +43,27 @@ pub struct Part {
     pub color: [f32; 4],
     pub pattern: Pattern,
     pub glow: f32,
+    /// Light it gives off (a headlight, a screen), as a multiple of its colour.
+    pub emit: f32,
+    /// 0 mirror .. 1 matte, for plain surfaces.
+    pub rough: f32,
     pub rot: Quat,
 }
 
 fn part(shape: Shape, offset: [f32; 3], size: [f32; 3], color: u32, pattern: Pattern) -> Part {
-    Part { shape, offset: Vec3::from(offset), size: Vec3::from(size), color: rgb(color), pattern, glow: 0.0, rot: Quat::IDENTITY }
+    Part { shape, offset: Vec3::from(offset), size: Vec3::from(size), color: rgb(color), pattern, glow: 0.0, emit: 0.0, rough: 0.65, rot: Quat::IDENTITY }
+}
+
+impl Part {
+    /// The part on a body at `pos` turned by `rot`. Its texture is mapped on the part itself, so it moves with it.
+    pub fn item(&self, pos: Vec3, rot: Quat) -> DrawItem {
+        DrawItem::new(self.shape, pos + rot * self.offset, rot * self.rot, self.size, self.color)
+            .glow(self.glow)
+            .emit(self.emit)
+            .pattern(self.pattern)
+            .rough(self.rough)
+            .local()
+    }
 }
 
 pub struct Def {
@@ -209,6 +225,8 @@ pub fn def(kind: PropKind, variant: u32) -> Def {
         PropKind::Tv => {
             let mut screen = part(B, [0.0, 0.18, -0.02], [0.92, 0.52, 0.04], 0x1a2a3a, Plain);
             screen.glow = 0.25;
+            screen.emit = 0.6;
+            screen.rough = 0.08;
             d(
                 "TV",
                 Collider::Cuboid(Vec3::new(0.5, 0.45, 0.2)),
@@ -283,14 +301,21 @@ pub fn def(kind: PropKind, variant: u32) -> Def {
             let paints = [0xb3302b, 0x2b5fb3, 0xe8e6e1, 0x2d2f33, 0x7a8a5a, 0xd9a43b, 0x8a8f97];
             let paint = paints[variant as usize % paints.len()];
             let mut parts = vec![
-                part(B, [0.0, -0.1, 0.0], [4.4, 0.7, 1.8], paint, Metal),
-                part(B, [-0.2, 0.45, 0.0], [2.4, 0.6, 1.66], paint, Metal),
+                part(B, [0.0, -0.1, 0.0], [4.4, 0.7, 1.8], paint, Plain),
+                part(B, [-0.2, 0.45, 0.0], [2.4, 0.6, 1.66], paint, Plain),
                 part(B, [-0.2, 0.47, 0.0], [2.2, 0.5, 1.7], 0x2a3440, Plain),
                 part(B, [2.2, -0.05, 0.0], [0.04, 0.16, 1.4], 0xfff3cf, Plain),
             ];
-            parts.last_mut().unwrap().glow = 0.5;
+            // clear-coated paint and glass are glossy; the headlights glow
+            for p in &mut parts[..2] {
+                p.rough = 0.22;
+            }
+            parts[2].rough = 0.05;
+            parts[3].glow = 0.5;
+            parts[3].emit = 1.6;
             for (x, z) in [(-1.4, -0.85), (1.4, -0.85), (-1.4, 0.85), (1.4, 0.85)] {
                 let mut w = part(Shape::Cylinder, [x, -0.42, z], [0.66, 0.24, 0.66], 0x161616, Plain);
+                w.rough = 0.9;
                 w.rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
                 parts.push(w);
             }

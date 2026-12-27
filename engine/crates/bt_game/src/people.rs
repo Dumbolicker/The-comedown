@@ -942,7 +942,7 @@ impl People {
             }
             if d.crashed.is_none() {
                 let blink = if (time * 4.0).fract() < 0.5 { [1.0, 0.1, 0.1, 1.0] } else { [0.1, 0.3, 1.0, 1.0] };
-                items.push(DrawItem::new(Shape::Ball, pos - rot * Vec3::new(0.0, 0.08, 0.0), rot, Vec3::splat(0.08), blink).glow(1.0));
+                items.push(DrawItem::new(Shape::Ball, pos - rot * Vec3::new(0.0, 0.08, 0.0), rot, Vec3::splat(0.08), blink).glow(1.0).emit(3.0));
                 lights.push(PointLight { position: pos - Vec3::Y * 0.5, radius: 9.0, color: [blink[0] * 2.0, blink[1] * 2.0, blink[2] * 2.0] });
             }
         }
@@ -1006,7 +1006,7 @@ pub fn draw_person(items: &mut Vec<DrawItem>, look: &Look, feet: Vec3, yaw: f32,
         }
     }
     if cop {
-        items.push(DrawItem::new(Shape::Box, chest + body * Vec3::new(0.09, 0.08, 0.115) * s, body, Vec3::new(0.06, 0.07, 0.01) * s, rgb(0xe6c35c)).glow(0.2));
+        items.push(DrawItem::new(Shape::Box, chest + body * Vec3::new(0.09, 0.08, 0.115) * s, body, Vec3::new(0.06, 0.07, 0.01) * s, rgb(0xe6c35c)).glow(0.05).rough(0.3).metal(1.0));
         items.push(DrawItem::new(Shape::Box, pelvis + rot * Vec3::new(0.0, 0.06, 0.0) * s, rot, Vec3::new(0.34, 0.06, 0.22) * s, rgb(0x111111)));
     }
     // legs: thighs swing about the hip; shins bend at the knee on the forward swing

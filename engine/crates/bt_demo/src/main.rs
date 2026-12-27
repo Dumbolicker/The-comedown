@@ -185,7 +185,7 @@ fn main() {
         if scene.physics.time >= shots[next] {
             let items = scene.draw_items();
             let s = Instant::now();
-            let frame = Frame { camera, items: &items, lights: &[], post: PostFx::default(), ui: None, time: scene.physics.time };
+            let frame = Frame { camera, items: &items, lights: &[], post: PostFx::default(), ui: None, time: scene.physics.time, pushers: &[] };
             let pixels = renderer.capture(&frame);
             let img = image::RgbaImage::from_raw(renderer.width, renderer.height, pixels).expect("frame size");
             render_ms += s.elapsed().as_secs_f64() * 1000.0;

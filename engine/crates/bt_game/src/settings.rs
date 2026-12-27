@@ -1,6 +1,7 @@
 //! Player settings: graphics presets (with an automatic resolution governor), the mixer, controls and safety options.
 
 use bt_engine::audio::Volumes;
+use bt_engine::grade::Look;
 use bt_engine::render::Quality;
 use serde::{Deserialize, Serialize};
 
@@ -26,15 +27,76 @@ impl Preset {
             Preset::Custom => "Custom",
         }
     }
-    /// (render scale, shadow map size, anti-aliasing, point lights)
-    pub fn values(self) -> (f32, u32, bool, u32) {
+    /// What the preset sets. Phones start on Low and browsers on Medium.
+    pub fn values(self) -> Graphics {
         match self {
-            Preset::Low => (0.6, 0, false, 2),
-            Preset::Medium => (0.8, 1024, false, 4),
-            Preset::High | Preset::Custom => (1.0, 2048, true, 8),
-            Preset::Ultra => (1.0, 4096, true, 8),
+            Preset::Low => Graphics {
+                render_scale: 0.6,
+                shadows: 0,
+                anti_alias: false,
+                lights: 2,
+                bloom: false,
+                light_shafts: 0,
+                reflections: false,
+                grass: 0,
+                textures: 256,
+            },
+            Preset::Medium => Graphics {
+                render_scale: 0.8,
+                shadows: 1024,
+                anti_alias: false,
+                lights: 4,
+                bloom: true,
+                light_shafts: 0,
+                reflections: false,
+                grass: GRASS[1],
+                textures: 512,
+            },
+            Preset::High | Preset::Custom => Graphics {
+                render_scale: 1.0,
+                shadows: 2048,
+                anti_alias: true,
+                lights: 8,
+                bloom: true,
+                light_shafts: 16,
+                reflections: true,
+                grass: GRASS[2],
+                textures: 512,
+            },
+            Preset::Ultra => Graphics {
+                render_scale: 1.0,
+                shadows: 4096,
+                anti_alias: true,
+                lights: 8,
+                bloom: true,
+                light_shafts: 24,
+                reflections: true,
+                grass: GRASS[3],
+                textures: 512,
+            },
         }
     }
+}
+
+/// Grass grid sizes (cells of 0.3 m per side): off, then out to about 14, 22 and 29 m.
+pub const GRASS: [u32; 4] = [0, 96, 144, 192];
+/// Light shaft march steps: off, on, high.
+pub const SHAFTS: [u32; 3] = [0, 16, 24];
+/// Surface texture sizes: plain colours, 256 and 512 texels.
+pub const TEXTURES: [u32; 3] = [0, 256, 512];
+
+/// The graphics values a preset sets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Graphics {
+    pub render_scale: f32,
+    pub shadows: u32,
+    pub anti_alias: bool,
+    pub lights: u32,
+    pub bloom: bool,
+    pub light_shafts: u32,
+    pub reflections: bool,
+    pub grass: u32,
+    pub textures: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +109,18 @@ pub struct Settings {
     pub shadows: u32,
     pub anti_alias: bool,
     pub lights: u32,
+    /// Bright lights spill a soft glow.
+    pub bloom: bool,
+    /// Steps of the light-shaft march, 0 for off.
+    pub light_shafts: u32,
+    /// Reflections in puddles and polished floors.
+    pub reflections: bool,
+    /// Grass grid size around the camera (see `GRASS`), 0 for off.
+    pub grass: u32,
+    /// Surface texture size (see `TEXTURES`), 0 for plain colours.
+    pub textures: u32,
+    /// The colour grade: an index into `Look::PRESETS`.
+    pub look: u32,
     /// Vertical field of view, degrees.
     pub fov: f32,
     pub fullscreen: bool,
@@ -91,14 +165,20 @@ impl From<VolumeSettings> for Volumes {
 
 impl Default for Settings {
     fn default() -> Self {
-        let (render_scale, shadows, anti_alias, lights) = Preset::High.values();
+        let g = Preset::High.values();
         Self {
             preset: Preset::High,
             auto_resolution: true,
-            render_scale,
-            shadows,
-            anti_alias,
-            lights,
+            render_scale: g.render_scale,
+            shadows: g.shadows,
+            anti_alias: g.anti_alias,
+            lights: g.lights,
+            bloom: g.bloom,
+            light_shafts: g.light_shafts,
+            reflections: g.reflections,
+            grass: g.grass,
+            textures: g.textures,
+            look: 0,
             fov: 70.0,
             fullscreen: false,
             volumes: VolumeSettings::default(),
@@ -127,17 +207,39 @@ impl Settings {
     }
 
     pub fn apply_preset(&mut self, p: Preset) {
-        let (scale, shadows, aa, lights) = p.values();
         self.preset = p;
-        self.render_scale = scale;
-        self.shadows = shadows;
-        self.anti_alias = aa;
-        self.lights = lights;
+        self.set_graphics(p.values());
+    }
+
+    pub fn graphics(&self) -> Graphics {
+        Graphics {
+            render_scale: self.render_scale,
+            shadows: self.shadows,
+            anti_alias: self.anti_alias,
+            lights: self.lights,
+            bloom: self.bloom,
+            light_shafts: self.light_shafts,
+            reflections: self.reflections,
+            grass: self.grass,
+            textures: self.textures,
+        }
+    }
+
+    fn set_graphics(&mut self, g: Graphics) {
+        self.render_scale = g.render_scale;
+        self.shadows = g.shadows;
+        self.anti_alias = g.anti_alias;
+        self.lights = g.lights;
+        self.bloom = g.bloom;
+        self.light_shafts = g.light_shafts;
+        self.reflections = g.reflections;
+        self.grass = g.grass;
+        self.textures = g.textures;
     }
 
     /// Marks the graphics as hand-tuned when they no longer match the preset.
     pub fn touch_graphics(&mut self) {
-        if self.preset != Preset::Custom && self.preset.values() != (self.render_scale, self.shadows, self.anti_alias, self.lights) {
+        if self.preset != Preset::Custom && self.preset.values() != self.graphics() {
             self.preset = Preset::Custom;
         }
     }
@@ -149,7 +251,17 @@ impl Settings {
             msaa: if self.anti_alias { 4 } else { 1 },
             render_scale: (self.render_scale * governor_scale).clamp(0.4, 1.0),
             lights: self.lights,
+            bloom: self.bloom,
+            volumetric: self.light_shafts,
+            reflections: self.reflections,
+            grass: self.grass,
+            textures: self.textures,
         }
+    }
+
+    /// The chosen colour grade.
+    pub fn look(&self) -> Look {
+        Look::PRESETS[(self.look as usize).min(Look::PRESETS.len() - 1)]
     }
 
     /// Settings read back from storage: unknown or out-of-range values are fixed, missing ones take defaults.
@@ -159,6 +271,15 @@ impl Settings {
         self.render_scale = fix(self.render_scale, 0.4, 1.0, d.render_scale);
         self.shadows = [0, 1024, 2048, 4096].into_iter().min_by_key(|s| (*s as i64 - self.shadows as i64).abs()).unwrap_or(2048);
         self.lights = self.lights.min(8);
+        let nearest = |v: u32, opts: &[u32]| opts.iter().copied().min_by_key(|o| (*o as i64 - v as i64).abs()).unwrap_or(0);
+        self.light_shafts = nearest(self.light_shafts, &SHAFTS);
+        self.grass = nearest(self.grass, &GRASS);
+        self.textures = nearest(self.textures, &TEXTURES);
+        self.look = self.look.min(Look::PRESETS.len() as u32 - 1);
+        // a named preset always means its current values (older saves lack the newer options)
+        if self.preset != Preset::Custom {
+            self.set_graphics(self.preset.values());
+        }
         self.fov = fix(self.fov, 55.0, 100.0, d.fov);
         self.look_speed = fix(self.look_speed, 0.2, 3.0, 1.0);
         self.shake = fix(self.shake, 0.0, 1.0, d.shake);
@@ -240,6 +361,23 @@ mod tests {
         assert_eq!(s.shadows, 2048);
         assert_eq!(s.volumes.music, 1.0);
         assert_eq!(s.volumes.sfx, VolumeSettings::default().sfx, "missing values take defaults");
+    }
+
+    /// A save from before bloom and grass existed gets its preset's values for them; hand-tuned values stay put.
+    #[test]
+    fn older_saves_and_custom_graphics() {
+        let old: Settings = serde_json::from_str(r#"{"preset": "Low", "render_scale": 0.6, "shadows": 0, "anti_alias": false, "lights": 2}"#).unwrap();
+        let s = old.sanitized();
+        assert_eq!(s.graphics(), Preset::Low.values());
+        assert_eq!(s.quality(1.0).grass, 0);
+        let mut s = Settings { grass: GRASS[3], ..Default::default() };
+        s.touch_graphics();
+        assert_eq!(s.preset, Preset::Custom);
+        let s = s.sanitized();
+        assert_eq!(s.grass, GRASS[3]);
+        let odd: Settings = serde_json::from_str(r#"{"preset": "Custom", "grass": 100, "light_shafts": 99, "look": 40}"#).unwrap();
+        let s = odd.sanitized();
+        assert_eq!((s.grass, s.light_shafts, s.look().name), (GRASS[1], SHAFTS[2], "Neutral"));
     }
 
     #[test]
