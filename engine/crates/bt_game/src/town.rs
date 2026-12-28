@@ -5,13 +5,14 @@
 //! Five structures are condemned (an orange X marks them): the two houses nearest the trailer park, one other house,
 //! one trailer and the water tower. Only those, the gas canopy and the fences can break; everything else stands.
 
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bt_engine::destruct::{self, Material};
 use bt_engine::physics::{Quat, Vec3};
 use bt_engine::render::{DrawItem, Pattern, Shape};
 use bt_engine::rng::Rng;
 
+use crate::models;
 use crate::props::PropKind;
 
 pub const BLOCK: f32 = 28.0;
@@ -266,17 +267,29 @@ impl B {
         self.t.nav_blocks.push([center.x - r, center.z - r, center.x + r, center.z + r]);
     }
 
+    /// A shade tree: maple, oak or linden.
     fn tree(&mut self, x: f32, z: f32, scale: f32) {
-        let h = 2.6 * scale;
-        self.column(Vec3::new(x, h * 0.5, z), h, 0.16 * scale, rgb(0x5b4636), Pattern::Planks);
-        let greens = [0x4f7a3a, 0x5d8a44, 0x466e34, 0x6b9448];
-        let g = rgb(*self.rng.pick(&greens));
-        for k in 0..3 {
-            let a = k as f32 * 2.1 + self.rng.range(0.0, 1.0);
-            let r = (1.5 - 0.25 * k as f32) * scale;
-            let c = Vec3::new(x + a.cos() * 0.5 * scale, h + 0.4 * scale + k as f32 * 0.75 * scale, z + a.sin() * 0.5 * scale);
-            self.t.statics.push(DrawItem::new(Shape::Ball, c, Quat::IDENTITY, Vec3::new(r * 2.0, r * 1.7, r * 2.0), g).pattern(Pattern::Leaves));
+        let kind = *self.rng.pick(&[models::MAPLE, models::MAPLE, models::OAK, models::LINDEN]);
+        self.plant(kind, x, z, scale);
+    }
+
+    /// A tree or bush from the model library, turned and sized at random, its leaves a shade of their own. Trunks
+    /// are solid up to the crown; bushes can be walked through.
+    fn plant(&mut self, kind: usize, x: f32, z: f32, scale: f32) {
+        let p = models::plant(kind);
+        let s = scale * self.rng.range(0.88, 1.12);
+        let rot = Quat::from_rotation_y(self.rng.range(0.0, TAU));
+        let at = Vec3::new(x, 0.0, z);
+        let v = self.rng.range(0.82, 1.15);
+        let tint = [p.tint[0] * v * self.rng.range(0.85, 1.15), p.tint[1] * v, p.tint[2] * v * self.rng.range(0.8, 1.15), 1.0];
+        if let Some(w) = p.wood {
+            self.t.statics.push(DrawItem::new(Shape::Mesh(w), at, rot, Vec3::splat(s), p.bark).pattern(Pattern::Bark).uv().sway(1.0).rough(0.9));
+            let h = p.height * 0.4 * s;
+            let r = p.trunk_r * s * 1.15;
+            self.t.columns.push(Column { center: Vec3::new(x, h * 0.5, z), half_h: h * 0.5, r });
+            self.t.nav_blocks.push([x - r, z - r, x + r, z + r]);
         }
+        self.t.statics.push(DrawItem::new(Shape::Mesh(p.leaves), at, rot, Vec3::splat(s), tint).pattern(p.leaf).cutout().sway(1.0));
     }
 
     fn lamp(&mut self, x: f32, z: f32, y: f32, dx: f32, dz: f32) {
@@ -511,6 +524,15 @@ impl B {
                 interior: None,
             });
         }
+        // foundation shrubs along the front, clear of the door (bigger and shaggier at a condemned house)
+        for k in 0..w {
+            if (k as i32 - door_col as i32).abs() <= 1 || self.rng.chance(0.3) {
+                continue;
+            }
+            let at = f.p(-hw + k as f32 + 0.5, 0.0, -hd - 0.55);
+            let s = if condemned { self.rng.range(1.0, 1.3) } else { self.rng.range(0.6, 0.85) };
+            self.plant(models::BUSH, at.x, at.z, s);
+        }
         // mailbox and a bin out front
         let mb = f.p(hw - 0.6, 0.0, -hd - 3.0);
         self.column(Vec3::new(mb.x, 0.55, mb.z), 1.1, 0.05, rgb(0x404040), Pattern::Metal);
@@ -633,6 +655,11 @@ impl B {
         }
         // a tree in the middle and a few in the yards
         self.tree((l[0] + l[2]) * 0.5, (l[1] + l[3]) * 0.5, 1.2);
+        for z in [l[1] + 7.5, l[3] - 7.5] {
+            let kind = if self.rng.chance(0.35) { models::SPRUCE } else { models::STREET_TREE };
+            let s = if kind == models::SPRUCE { self.rng.range(0.7, 0.9) } else { self.rng.range(0.9, 1.15) };
+            self.plant(kind, l[2] - 4.2, z, s);
+        }
         if self.rng.chance(0.6) {
             self.prop(PropKind::Grill, Vec3::new((l[0] + l[2]) * 0.5 + 2.2, 0.0, (l[1] + l[3]) * 0.5 + 0.8), 0.0);
         }
@@ -801,7 +828,7 @@ impl B {
         }
         for (dx, dz) in [(-8.5, -8.5), (8.5, -8.5), (-8.5, 8.5), (8.5, 8.5)] {
             self.solid(Vec3::new(cx + dx, 0.35, cz + dz), Vec3::new(2.2, 0.7, 2.2), 0.0, stone, Pattern::Brick, true);
-            self.tree(cx + dx, cz + dz, 1.0);
+            self.plant(models::STREET_TREE, cx + dx, cz + dz, 1.0);
         }
         self.solid(Vec3::new(cx + 6.0, 0.6, cz - 9.0), Vec3::new(1.2, 1.2, 1.2), 0.0, stone, Pattern::Plain, true);
         self.deco(Vec3::new(cx + 6.0, 1.55, cz - 9.0), Vec3::new(0.6, 0.7, 0.9), rgb(0x8a8f97), Pattern::Metal);
@@ -834,6 +861,24 @@ impl B {
         ));
         for (dx, dz, s) in [(-9.0, -8.0, 1.3), (-3.5, -9.0, 1.0), (8.5, 3.0, 1.15), (3.0, 9.0, 1.4), (-9.5, 0.5, 0.9), (9.0, 9.0, 1.0), (-2.0, 3.0, 0.8)] {
             self.tree(cx + dx, cz + dz, s);
+        }
+        for (dx, dz, s) in [(9.5, -9.5, 0.95), (-10.0, 10.0, 0.8), (6.0, -10.5, 0.7)] {
+            self.plant(models::SPRUCE, cx + dx, cz + dz, s);
+        }
+        // shrubs around the pond and along the paths
+        for k in 0..9 {
+            let a = k as f32 / 9.0 * TAU + self.rng.range(-0.2, 0.2);
+            let (px, pz) = (cx - 6.0 + a.cos() * 4.3, cz + 6.0 + a.sin() * 3.3);
+            if (pz - cz).abs() > 1.6 && (px - cx).abs() > 1.6 {
+                let s = self.rng.range(0.7, 1.1);
+                self.plant(models::BUSH, px, pz, s);
+            }
+        }
+        for dx in [-11.5f32, -7.5, 7.5, 11.5] {
+            for dz in [1.6, -1.6] {
+                let s = self.rng.range(0.6, 0.9);
+                self.plant(models::BUSH, cx + dx, cz + dz, s);
+            }
         }
         for (dx, dz, yaw) in [(-4.0, -1.6, 0.0), (4.0, 1.6, PI)] {
             self.solid(Vec3::new(cx + dx, 0.45, cz + dz), Vec3::new(2.0, 0.12, 0.55), yaw, rgb(0x8a6a4a), Pattern::Planks, true);
@@ -926,6 +971,12 @@ impl B {
             self.prop(PropKind::Chair, pit + Vec3::new(dx, 0.0, dz), 0.0);
         }
         self.prop(PropKind::Barrel, pit + Vec3::new(3.0, 0.0, -0.5), 0.0);
+        // a scruffy spruce and some overgrown bushes
+        self.plant(models::SPRUCE, l[2] - 2.5, fz - 3.5, 0.75);
+        for (x, z) in [(l[0] + 1.5, fz - 3.0), (l[2] - 1.5, fz + 3.5), (l[0] + 12.0, fz + 3.2)] {
+            let s = self.rng.range(0.9, 1.3);
+            self.plant(models::BUSH, x, z, s);
+        }
         self.t.spots.push(pit + Vec3::new(0.0, 0.1, -2.0));
     }
 

@@ -1,4 +1,5 @@
-//! A forward renderer on wgpu. Instanced boxes, balls, capsules, cylinders, cones and wedges, shaded physically
+//! A forward renderer on wgpu. Instanced boxes, balls, capsules, cylinders, cones, wedges and the game's own meshes
+//! (see `mesh`: trees, cars, street furniture; leaf cards are cut out of their textures), shaded physically
 //! (GGX specular, Lambert diffuse) with photo-sourced surface textures (see `materials`), lit by one sun with soft
 //! shadows, up to 8 point lights and the sky, in high dynamic range. Around that: ground reflections (the world drawn
 //! mirrored in the ground plane), light shafts through a thin haze (volumetric light), grass, flowers and litter grown
@@ -20,6 +21,7 @@ use wgpu::util::DeviceExt;
 
 use crate::grade::{self, Look};
 use crate::materials::{self, MATERIALS, MaterialSet};
+use crate::mesh::{MeshData, MeshVertex};
 use crate::physics::{Mat4, Quat, Vec3};
 use crate::ui::{ATLAS_SIZE, Ui, UiVertex};
 use ground::GroundMask;
@@ -30,7 +32,7 @@ const LDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub const MAX_LIGHTS: usize = 8;
 /// How many things that flatten the grass (people, cars) the renderer takes per frame, nearest first.
 pub const MAX_PUSHERS: usize = 8;
-const LAYERS: usize = 12;
+const LAYERS: usize = MATERIALS.len();
 /// Grass cell size in metres (up to five blades each) and the litter grid's cells per side (the shader agrees).
 const GRASS_CELL: f32 = 0.3;
 const BLADE_VERTICES: u32 = 75;
@@ -46,13 +48,6 @@ const BLOOM_STRENGTH: f32 = 0.13;
 /// How far the light shafts march, metres.
 const SHAFT_RANGE: f32 = 90.0;
 const DEFAULT_ROUGH: f32 = 0.65;
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
-    pos: [f32; 3],
-    normal: [f32; 3],
-}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -127,6 +122,22 @@ pub enum Shape {
     Cone,
     /// A triangular prism: the triangle (-0.5, -0.5), (0.5, -0.5), (0, 0.5) in X-Y, from z = -0.5 to 0.5. Roofs.
     Wedge,
+    /// One of the meshes given to `Renderer::set_meshes`, by its place in that list (scale 1 is its own size).
+    Mesh(u16),
+}
+
+/// How a surface's texture is laid on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TexMap {
+    /// Projected along the world's axes, so neighbouring boxes line up (scenery).
+    #[default]
+    World = 0,
+    /// Projected in the object's own frame, so the texture moves with it (pieces that tumble).
+    Object = 1,
+    /// The mesh's own texture coordinates, in metres (bark up a branch).
+    Uv = 2,
+    /// A leaf card: the mesh's coordinates across the card, cut out along the card's leaves.
+    Cutout = 3,
 }
 
 /// A surface: a plain colour, or one of the photo-sourced material sets (see `materials`), mapped in world space so
@@ -146,6 +157,18 @@ pub enum Pattern {
     Leaves = 9,
     Concrete = 10,
     Plaster = 11,
+    Bark = 12,
+    Corrugated = 13,
+    Dirt = 14,
+    Pavers = 15,
+    /// Painted wood: window frames, fascias, porch posts.
+    Trim = 16,
+    Fabric = 17,
+    /// Leaf cards (with `DrawItem::cutout`).
+    LeavesBroad = 18,
+    LeavesMaple = 19,
+    LeavesOak = 20,
+    Needles = 21,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -165,13 +188,30 @@ pub struct DrawItem {
     pub rough: f32,
     /// 0 for paint, plastic, wood and stone; 1 for bare metal.
     pub metal: f32,
-    /// Map the texture in the object's own frame (pieces that move and tumble) rather than the world's.
-    pub local: bool,
+    pub tex: TexMap,
+    /// Rounds a box's edges in the shading (radius, metres): the highlight along an edge that anything made has.
+    pub bevel: f32,
+    /// How much the wind moves the mesh's swaying parts (trees and bushes: about 1).
+    pub sway: f32,
 }
 
 impl DrawItem {
     pub fn new(shape: Shape, position: Vec3, rotation: Quat, scale: Vec3, color: [f32; 4]) -> Self {
-        Self { shape, position, rotation, scale, color, glow: 0.0, emit: 0.0, pattern: Pattern::Plain, rough: DEFAULT_ROUGH, metal: 0.0, local: false }
+        Self {
+            shape,
+            position,
+            rotation,
+            scale,
+            color,
+            glow: 0.0,
+            emit: 0.0,
+            pattern: Pattern::Plain,
+            rough: DEFAULT_ROUGH,
+            metal: 0.0,
+            tex: TexMap::World,
+            bevel: 0.0,
+            sway: 0.0,
+        }
     }
     /// An axis-aligned box from its centre and full size.
     pub fn cuboid(center: Vec3, size: Vec3, color: [f32; 4]) -> Self {
@@ -197,21 +237,41 @@ impl DrawItem {
         self.metal = m;
         self
     }
+    /// Map the texture in the object's own frame (pieces that move and tumble) rather than the world's.
     pub fn local(mut self) -> Self {
-        self.local = true;
+        self.tex = TexMap::Object;
+        self
+    }
+    /// Map the texture by the mesh's own coordinates.
+    pub fn uv(mut self) -> Self {
+        self.tex = TexMap::Uv;
+        self
+    }
+    /// A mesh of leaf cards, cut out along the leaves of its pattern.
+    pub fn cutout(mut self) -> Self {
+        self.tex = TexMap::Cutout;
+        self
+    }
+    pub fn bevel(mut self, radius: f32) -> Self {
+        self.bevel = radius;
+        self
+    }
+    pub fn sway(mut self, k: f32) -> Self {
+        self.sway = k;
         self
     }
     fn instance(&self) -> Instance {
         let model = Mat4::from_scale_rotation_translation(self.scale, self.rotation, self.position);
+        let bevel = if matches!(self.shape, Shape::Box) { self.bevel.max(0.0) } else { 0.0 };
         Instance {
             model: model.to_cols_array_2d(),
             color: self.color,
-            extra: [self.glow, self.pattern as u32 as f32, self.emit, 0.0],
-            mat: [self.rough, self.metal, if self.local { 1.0 } else { 0.0 }, 0.0],
+            extra: [self.glow, self.pattern as u32 as f32, self.emit, bevel],
+            mat: [self.rough, self.metal, self.tex as u32 as f32, self.sway],
         }
     }
     fn clear(&self) -> bool {
-        self.color[3] < 0.999
+        self.color[3] < 0.999 && self.tex != TexMap::Cutout
     }
 }
 
@@ -369,6 +429,7 @@ enum MeshKey {
     Cone,
     Wedge,
     Capsule(u32, u32),
+    Custom(u16),
 }
 
 struct Mesh {
@@ -377,10 +438,18 @@ struct Mesh {
     count: u32,
 }
 
+#[derive(Clone, Copy)]
+enum Group {
+    Opaque,
+    Cut,
+    Clear,
+}
+
 /// Instances grouped by mesh, in one buffer.
 #[derive(Default)]
 struct Batch {
     groups: Vec<(MeshKey, u64, u32)>,
+    cut_groups: Vec<(MeshKey, u64, u32)>,
     clear_groups: Vec<(MeshKey, u64, u32)>,
     buffer: Option<wgpu::Buffer>,
     capacity: u64,
@@ -407,6 +476,7 @@ struct Targets {
 /// The pipelines that draw into the (possibly multisampled) scene.
 struct Pipelines {
     main: wgpu::RenderPipeline,
+    cutout: wgpu::RenderPipeline,
     clear: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     grass: wgpu::RenderPipeline,
@@ -416,7 +486,9 @@ struct Pipelines {
 /// The pipelines that don't depend on anti-aliasing.
 struct Fixed {
     shadow: wgpu::RenderPipeline,
+    shadow_cut: wgpu::RenderPipeline,
     mirror_main: wgpu::RenderPipeline,
+    mirror_cut: wgpu::RenderPipeline,
     mirror_sky: wgpu::RenderPipeline,
     shafts: wgpu::RenderPipeline,
     bloom_down: wgpu::RenderPipeline,
@@ -427,6 +499,7 @@ struct Fixed {
 
 struct Layouts {
     scene: wgpu::BindGroupLayout,
+    shadow: wgpu::BindGroupLayout,
     shafts: wgpu::BindGroupLayout,
     bloom: wgpu::BindGroupLayout,
     post: wgpu::BindGroupLayout,
@@ -533,11 +606,11 @@ fn depth_state(write: bool, compare: wgpu::CompareFunction, bias: wgpu::DepthBia
 }
 
 fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
-    const VERTEX: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+    const VERTEX: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 9 => Float32x2, 10 => Float32x4];
     const INSTANCE: [wgpu::VertexAttribute; 7] =
         wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
     [
-        Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &VERTEX }),
+        Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<MeshVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &VERTEX }),
         Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Instance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &INSTANCE }),
     ]
 }
@@ -614,6 +687,8 @@ fn make_pipelines(device: &wgpu::Device, shader: &wgpu::ShaderModule, layout: &w
     };
     Pipelines {
         main: p(("main", "vs_main", "fs_main"), &vl, Some(wgpu::Face::Back), opaque(), None),
+        // leaf cards are seen from both sides
+        cutout: p(("cutout", "vs_main", "fs_cutout"), &vl, None, opaque(), None),
         clear: p(("clear", "vs_main", "fs_clear"), &vl, None, depth_state(false, wgpu::CompareFunction::Less, Default::default()), Some(clear_blend)),
         sky: p(("sky", "vs_sky", "fs_sky"), &[], None, depth_state(false, wgpu::CompareFunction::Always, Default::default()), None),
         grass: p(("grass", "vs_grass", "fs_grass"), &[], None, opaque(), None),
@@ -759,8 +834,9 @@ impl Renderer {
                 entry(8, vf, tex(D2, true)),
             ],
         );
-        // the shadow pass draws into the shadow map, so it can't also sample it: it gets the uniforms alone
-        let shadow_layout = layout("shadow layout", &[entry(0, vf, uniform)]);
+        // the shadow pass draws into the shadow map, so it can't also sample it: it gets the uniforms, and the leaf
+        // cards' opacity (in the normal + roughness array)
+        let shadow_layout = layout("shadow layout", &[entry(0, vf, uniform), entry(4, fr, tex(D2Array, true)), entry(5, fr, filtering)]);
         let shafts_layout = layout("shafts layout", &[entry(0, fr, tex(D2, false))]);
         let bloom_layout = layout("bloom layout", &[entry(0, fr, uniform), entry(1, fr, tex(D2, true)), entry(2, fr, filtering)]);
         let post_layout = layout(
@@ -797,6 +873,17 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             }),
+            shadow_cut: device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("shadow cut-outs"),
+                layout: Some(&shadow_pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_shadow_cut"), compilation_options: Default::default(), buffers: &vertex_layouts() },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(depth_state(true, wgpu::CompareFunction::Less, wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 })),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_shadow_cut"), compilation_options: Default::default(), targets: &[] }),
+                multiview_mask: None,
+                cache: None,
+            }),
             // the mirror flips handedness, so it culls the other faces
             mirror_main: scene_pipeline(
                 &device,
@@ -807,6 +894,18 @@ impl Renderer {
                 ("mirror", "vs_main", "fs_mirror"),
                 &vertex_layouts(),
                 Some(wgpu::Face::Front),
+                depth_state(true, wgpu::CompareFunction::Less, Default::default()),
+                None,
+            ),
+            mirror_cut: scene_pipeline(
+                &device,
+                &shader,
+                &scene_pl,
+                scene_format,
+                1,
+                ("mirror cut-outs", "vs_main", "fs_mirror_cut"),
+                &vertex_layouts(),
+                None,
                 depth_state(true, wgpu::CompareFunction::Less, Default::default()),
                 None,
             ),
@@ -883,11 +982,6 @@ impl Renderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow globals"),
-            layout: &shadow_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() }],
-        });
         let ui_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ui"),
             layout: &ui_layout,
@@ -897,14 +991,14 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&linear_sampler) },
             ],
         });
-        let layouts = Layouts { scene: scene_layout, shafts: shafts_layout, bloom: bloom_layout, post: post_layout, scene_pipeline: scene_pl };
+        let layouts = Layouts { scene: scene_layout, shadow: shadow_layout, shafts: shafts_layout, bloom: bloom_layout, post: post_layout, scene_pipeline: scene_pl };
         // placeholders until `rebind` makes the real ones below
         let placeholder = |l: &wgpu::BindGroupLayout| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("placeholder"), layout: l, entries: &[] });
         let empty = layout("empty", &[]);
         let binds = Binds {
             scene: placeholder(&empty),
             mirror: placeholder(&empty),
-            shadow: shadow_bind,
+            shadow: placeholder(&empty),
             shafts: placeholder(&empty),
             post: placeholder(&empty),
             ui: ui_bind,
@@ -1124,6 +1218,15 @@ impl Renderer {
             })
         };
         let t = &self.targets;
+        let shadow = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow"),
+            layout: &self.layouts.shadow,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.globals.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.materials.nrh) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.material_sampler) },
+            ],
+        });
         let scene = scene_group(&self.globals, t.mirror.as_ref().map(|m| &m.color).unwrap_or(&self.blank));
         // the reflection pass can't read the texture it draws into
         let mirror = scene_group(&self.mirror_globals, &self.blank);
@@ -1175,6 +1278,7 @@ impl Renderer {
         }
         self.binds.scene = scene;
         self.binds.mirror = mirror;
+        self.binds.shadow = shadow;
         self.binds.shafts = shafts;
         self.binds.post = post;
         self.binds.bloom = bloom;
@@ -1305,7 +1409,7 @@ impl Renderer {
         self.rebind();
     }
 
-    fn add_mesh(&mut self, key: MeshKey, (vertices, indices): (Vec<Vertex>, Vec<u32>)) {
+    fn add_mesh(&mut self, key: MeshKey, (vertices, indices): (Vec<MeshVertex>, Vec<u32>)) {
         let v = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -1319,8 +1423,19 @@ impl Renderer {
         self.meshes.insert(key, Mesh { vertices: v, indices: i, count: indices.len() as u32 });
     }
 
+    /// Replaces the game's own meshes: `Shape::Mesh(i)` draws `meshes[i]`. Items whose mesh isn't there are skipped.
+    pub fn set_meshes(&mut self, meshes: &[MeshData]) {
+        self.meshes.retain(|k, _| !matches!(k, MeshKey::Custom(_)));
+        for (i, m) in meshes.iter().enumerate().take(u16::MAX as usize) {
+            if !m.indices.is_empty() {
+                self.add_mesh(MeshKey::Custom(i as u16), (m.vertices.clone(), m.indices.clone()));
+            }
+        }
+    }
+
     fn key_of(&mut self, shape: Shape) -> MeshKey {
         match shape {
+            Shape::Mesh(i) => MeshKey::Custom(i),
             Shape::Box => MeshKey::Box,
             Shape::Ball => MeshKey::Ball,
             Shape::Cylinder => MeshKey::Cylinder,
@@ -1338,10 +1453,21 @@ impl Renderer {
 
     fn fill_batch(&mut self, items: &[DrawItem], into_static: bool) {
         let mut opaque: HashMap<MeshKey, Vec<Instance>> = HashMap::new();
+        let mut cut: HashMap<MeshKey, Vec<Instance>> = HashMap::new();
         let mut clear: HashMap<MeshKey, Vec<Instance>> = HashMap::new();
         for it in items {
             let key = self.key_of(it.shape);
-            if it.clear() { clear.entry(key).or_default() } else { opaque.entry(key).or_default() }.push(it.instance());
+            if !self.meshes.contains_key(&key) {
+                continue;
+            }
+            let into = if it.tex == TexMap::Cutout {
+                &mut cut
+            } else if it.clear() {
+                &mut clear
+            } else {
+                &mut opaque
+            };
+            into.entry(key).or_default().push(it.instance());
         }
         let mut all: Vec<Instance> = Vec::with_capacity(items.len());
         let order = |map: HashMap<MeshKey, Vec<Instance>>, all: &mut Vec<Instance>| {
@@ -1356,9 +1482,11 @@ impl Renderer {
             out
         };
         let groups = order(opaque, &mut all);
+        let cut_groups = order(cut, &mut all);
         let clear_groups = order(clear, &mut all);
         let batch = if into_static { &mut self.statics } else { &mut self.dynamic };
         batch.groups = groups;
+        batch.cut_groups = cut_groups;
         batch.clear_groups = clear_groups;
         let need = all.len().max(1) as u64;
         if batch.buffer.is_none() || need > batch.capacity {
@@ -1518,11 +1646,16 @@ impl Renderer {
         n as u32
     }
 
-    fn draw_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, clear: bool) {
+    fn draw_batch(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch, which: Group) {
         let Some(buffer) = &batch.buffer else { return };
         let stride = std::mem::size_of::<Instance>() as u64;
-        for &(key, first, count) in if clear { &batch.clear_groups } else { &batch.groups } {
-            let mesh = &self.meshes[&key];
+        let groups = match which {
+            Group::Opaque => &batch.groups,
+            Group::Cut => &batch.cut_groups,
+            Group::Clear => &batch.clear_groups,
+        };
+        for &(key, first, count) in groups {
+            let Some(mesh) = self.meshes.get(&key) else { continue };
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, buffer.slice(first * stride..(first + count as u64) * stride));
             pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1553,8 +1686,11 @@ impl Renderer {
             });
             pass.set_pipeline(&self.fixed.shadow);
             pass.set_bind_group(0, &self.binds.shadow, &[]);
-            self.draw_batch(&mut pass, &self.statics, false);
-            self.draw_batch(&mut pass, &self.dynamic, false);
+            self.draw_batch(&mut pass, &self.statics, Group::Opaque);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Opaque);
+            pass.set_pipeline(&self.fixed.shadow_cut);
+            self.draw_batch(&mut pass, &self.statics, Group::Cut);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Cut);
         }
         if let Some(m) = &self.targets.mirror {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1578,8 +1714,11 @@ impl Renderer {
             pass.set_pipeline(&self.fixed.mirror_sky);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.fixed.mirror_main);
-            self.draw_batch(&mut pass, &self.statics, false);
-            self.draw_batch(&mut pass, &self.dynamic, false);
+            self.draw_batch(&mut pass, &self.statics, Group::Opaque);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Opaque);
+            pass.set_pipeline(&self.fixed.mirror_cut);
+            self.draw_batch(&mut pass, &self.statics, Group::Cut);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Cut);
         }
         {
             let (target, resolve) = match &self.targets.msaa {
@@ -1610,8 +1749,11 @@ impl Renderer {
             pass.set_pipeline(&self.pipelines.sky);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.pipelines.main);
-            self.draw_batch(&mut pass, &self.statics, false);
-            self.draw_batch(&mut pass, &self.dynamic, false);
+            self.draw_batch(&mut pass, &self.statics, Group::Opaque);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Opaque);
+            pass.set_pipeline(&self.pipelines.cutout);
+            self.draw_batch(&mut pass, &self.statics, Group::Cut);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Cut);
             if self.quality.grass > 0 {
                 pass.set_pipeline(&self.pipelines.grass);
                 pass.draw(0..BLADE_VERTICES, 0..self.quality.grass * self.quality.grass);
@@ -1619,8 +1761,8 @@ impl Renderer {
                 pass.draw(0..6, 0..LITTER_CELLS * LITTER_CELLS);
             }
             pass.set_pipeline(&self.pipelines.clear);
-            self.draw_batch(&mut pass, &self.statics, true);
-            self.draw_batch(&mut pass, &self.dynamic, true);
+            self.draw_batch(&mut pass, &self.statics, Group::Clear);
+            self.draw_batch(&mut pass, &self.dynamic, Group::Clear);
         }
         if let Some(v) = &self.targets.shafts {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1747,8 +1889,12 @@ fn log_error(msg: &str) {
     eprintln!("{msg}");
 }
 
+fn vx(pos: [f32; 3], normal: [f32; 3]) -> MeshVertex {
+    MeshVertex::new(pos.into(), normal.into())
+}
+
 /// A unit cube centred on the origin, flat-shaded.
-fn cube() -> (Vec<Vertex>, Vec<u32>) {
+fn cube() -> (Vec<MeshVertex>, Vec<u32>) {
     let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
         ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
         ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
@@ -1764,7 +1910,7 @@ fn cube() -> (Vec<Vertex>, Vec<u32>) {
         let base = v.len() as u32;
         for (sa, sb) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let p = n * 0.5 + a * 0.5 * sa + b * 0.5 * sb;
-            v.push(Vertex { pos: p.into(), normal: n.into() });
+            v.push(vx(p.into(), n.into()));
         }
         // counter-clockwise when seen from outside: a × b must point along n
         if a.cross(b).dot(n) > 0.0 {
@@ -1777,7 +1923,7 @@ fn cube() -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// Flat-shaded convex faces, each listed counter-clockwise seen from outside.
-fn faces_mesh(faces: &[Vec<[f32; 3]>]) -> (Vec<Vertex>, Vec<u32>) {
+fn faces_mesh(faces: &[Vec<[f32; 3]>]) -> (Vec<MeshVertex>, Vec<u32>) {
     let mut v = Vec::new();
     let mut idx = Vec::new();
     for f in faces {
@@ -1785,7 +1931,7 @@ fn faces_mesh(faces: &[Vec<[f32; 3]>]) -> (Vec<Vertex>, Vec<u32>) {
         let n = (b - a).cross(c - a).normalize();
         let base = v.len() as u32;
         for p in f {
-            v.push(Vertex { pos: *p, normal: n.into() });
+            v.push(vx(*p, n.into()));
         }
         for k in 1..f.len() as u32 - 1 {
             idx.extend_from_slice(&[base, base + k, base + k + 1]);
@@ -1795,7 +1941,7 @@ fn faces_mesh(faces: &[Vec<[f32; 3]>]) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// The roof prism (see [`Shape::Wedge`]).
-fn wedge() -> (Vec<Vertex>, Vec<u32>) {
+fn wedge() -> (Vec<MeshVertex>, Vec<u32>) {
     let (a0, b0, c0) = ([-0.5, -0.5, -0.5], [0.5, -0.5, -0.5], [0.0, 0.5, -0.5]);
     let (a1, b1, c1) = ([-0.5, -0.5, 0.5], [0.5, -0.5, 0.5], [0.0, 0.5, 0.5]);
     faces_mesh(&[
@@ -1808,7 +1954,7 @@ fn wedge() -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// A UV sphere.
-fn sphere(radius: f32, segments: u32, rings: u32) -> (Vec<Vertex>, Vec<u32>) {
+fn sphere(radius: f32, segments: u32, rings: u32) -> (Vec<MeshVertex>, Vec<u32>) {
     let mut v = Vec::new();
     let mut idx = Vec::new();
     for r in 0..=rings {
@@ -1816,7 +1962,7 @@ fn sphere(radius: f32, segments: u32, rings: u32) -> (Vec<Vertex>, Vec<u32>) {
         for s in 0..=segments {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
             let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
-            v.push(Vertex { pos: (n * radius).into(), normal: n.into() });
+            v.push(vx((n * radius).into(), n.into()));
         }
     }
     let w = segments + 1;
@@ -1830,7 +1976,7 @@ fn sphere(radius: f32, segments: u32, rings: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// A capped cylinder (or cone when `top` is 0) along Y, height 1, centred on the origin.
-fn cylinder(bottom: f32, top: f32, segments: u32) -> (Vec<Vertex>, Vec<u32>) {
+fn cylinder(bottom: f32, top: f32, segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
     let mut v = Vec::new();
     let mut idx = Vec::new();
     // side: smooth normals that lean with the slope
@@ -1839,8 +1985,8 @@ fn cylinder(bottom: f32, top: f32, segments: u32) -> (Vec<Vertex>, Vec<u32>) {
         let theta = std::f32::consts::TAU * s as f32 / segments as f32;
         let (c, sn) = (theta.cos(), theta.sin());
         let n = Vec3::new(c, slope, sn).normalize();
-        v.push(Vertex { pos: [c * bottom, -0.5, sn * bottom], normal: n.into() });
-        v.push(Vertex { pos: [c * top, 0.5, sn * top], normal: n.into() });
+        v.push(vx([c * bottom, -0.5, sn * bottom], n.into()));
+        v.push(vx([c * top, 0.5, sn * top], n.into()));
     }
     for s in 0..segments {
         let (a, b, c, d) = (2 * s, 2 * s + 1, 2 * s + 3, 2 * s + 2);
@@ -1852,10 +1998,10 @@ fn cylinder(bottom: f32, top: f32, segments: u32) -> (Vec<Vertex>, Vec<u32>) {
             continue;
         }
         let center = v.len() as u32;
-        v.push(Vertex { pos: [0.0, y, 0.0], normal: [0.0, ny, 0.0] });
+        v.push(vx([0.0, y, 0.0], [0.0, ny, 0.0]));
         for s in 0..=segments {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
-            v.push(Vertex { pos: [theta.cos() * r, y, theta.sin() * r], normal: [0.0, ny, 0.0] });
+            v.push(vx([theta.cos() * r, y, theta.sin() * r], [0.0, ny, 0.0]));
         }
         for s in 0..segments {
             let (a, b) = (center + 1 + s, center + 2 + s);
@@ -1866,7 +2012,7 @@ fn cylinder(bottom: f32, top: f32, segments: u32) -> (Vec<Vertex>, Vec<u32>) {
 }
 
 /// A capsule along Y: two half-spheres joined by a cylinder.
-fn capsule(half_height: f32, radius: f32, segments: u32, cap_rings: u32) -> (Vec<Vertex>, Vec<u32>) {
+fn capsule(half_height: f32, radius: f32, segments: u32, cap_rings: u32) -> (Vec<MeshVertex>, Vec<u32>) {
     let mut v = Vec::new();
     let mut idx = Vec::new();
     let rings = cap_rings * 2 + 1;
@@ -1880,7 +2026,7 @@ fn capsule(half_height: f32, radius: f32, segments: u32, cap_rings: u32) -> (Vec
         for s in 0..=segments {
             let theta = std::f32::consts::TAU * s as f32 / segments as f32;
             let n = Vec3::new(phi.sin() * theta.cos(), phi.cos(), phi.sin() * theta.sin());
-            v.push(Vertex { pos: (n * radius + Vec3::new(0.0, y_off, 0.0)).into(), normal: n.into() });
+            v.push(vx((n * radius + Vec3::new(0.0, y_off, 0.0)).into(), n.into()));
         }
     }
     let w = segments + 1;
@@ -1898,7 +2044,7 @@ mod tests {
     use super::*;
 
     /// Every triangle winds counter-clockwise seen from outside (front faces), or back-face culling would hide it.
-    fn faces_point_outward(name: &str, (v, i): (Vec<Vertex>, Vec<u32>)) {
+    fn faces_point_outward(name: &str, (v, i): (Vec<MeshVertex>, Vec<u32>)) {
         let mut bad = 0;
         let mut total = 0;
         for tri in i.chunks(3) {

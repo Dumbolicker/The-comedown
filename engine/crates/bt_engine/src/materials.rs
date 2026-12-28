@@ -1,7 +1,8 @@
-//! Surface textures: eleven photo-sourced material sets (public domain; see `assets/pbr/SOURCES.md`) built into the
-//! program and decoded at start-up into two texture arrays: colour (albedo, sRGB) and normal + roughness. Each set
-//! knows how many metres one repeat covers and a few shading constants. The renderer's `Pattern` ids 1..=11 pick a
-//! set (0 is a plain colour).
+//! Surface textures: photo-sourced material sets (public domain; see `assets/pbr/SOURCES.md`) built into the program
+//! and decoded at start-up into two texture arrays: colour (albedo, sRGB) and normal + roughness. Each set knows how
+//! many metres one repeat covers and a few shading constants. The renderer's `Pattern` ids 1..=21 pick a set (0 is a
+//! plain colour). The last four are leaf cards: their blue channel is opacity instead of roughness, and their
+//! mipmaps keep the share of solid texels the full-size card has, so trees don't go thin in the distance.
 
 use image::{ImageFormat, RgbaImage};
 
@@ -12,6 +13,8 @@ pub struct MaterialInfo {
     pub normal_strength: f32,
     pub roughness_scale: f32,
     pub metallic: f32,
+    /// A cut-out (leaf card): opacity in the blue channel; `roughness_scale` is then the roughness itself.
+    pub cutout: bool,
     albedo: &'static [u8],
     nrh: &'static [u8],
 }
@@ -24,6 +27,22 @@ macro_rules! set {
             normal_strength: $normal,
             roughness_scale: $rough,
             metallic: 0.0,
+            cutout: false,
+            albedo: include_bytes!(concat!("../assets/pbr/", $name, "_albedo.jpg")),
+            nrh: include_bytes!(concat!("../assets/pbr/", $name, "_nrh.jpg")),
+        }
+    };
+}
+
+macro_rules! card {
+    ($name:literal, $normal:expr, $rough:expr) => {
+        MaterialInfo {
+            name: $name,
+            repeat_m: 1.0,
+            normal_strength: $normal,
+            roughness_scale: $rough,
+            metallic: 0.0,
+            cutout: true,
             albedo: include_bytes!(concat!("../assets/pbr/", $name, "_albedo.jpg")),
             nrh: include_bytes!(concat!("../assets/pbr/", $name, "_nrh.jpg")),
         }
@@ -31,7 +50,7 @@ macro_rules! set {
 }
 
 /// In `Pattern` order: index 0 is pattern 1.
-pub const MATERIALS: [MaterialInfo; 11] = [
+pub const MATERIALS: [MaterialInfo; 21] = [
     set!("brick", 1.65, 1.0, 1.0),
     set!("siding", 1.2, 0.8, 1.0),
     set!("asphalt", 3.0, 0.7, 1.0),
@@ -43,6 +62,16 @@ pub const MATERIALS: [MaterialInfo; 11] = [
     set!("leaves", 1.2, 1.0, 1.0),
     set!("concrete", 3.0, 0.6, 1.0),
     set!("plaster", 2.5, 0.5, 1.0),
+    set!("bark", 1.1, 1.2, 1.0),
+    set!("corrugated", 1.4, 1.0, 0.9),
+    set!("dirt", 2.5, 0.9, 1.0),
+    set!("pavers", 2.4, 0.7, 1.0),
+    set!("trim", 1.6, 0.5, 0.9),
+    set!("fabric", 0.8, 0.6, 1.0),
+    card!("leaves_broad", 0.7, 0.55),
+    card!("leaves_maple", 0.7, 0.5),
+    card!("leaves_oak", 0.7, 0.55),
+    card!("needles", 0.6, 0.6),
 ];
 
 /// Decoded textures with their mipmaps, ready to upload.
@@ -74,16 +103,21 @@ pub fn load(size: u32) -> Result<MaterialSet, String> {
     for m in &MATERIALS {
         let a = decode(m.albedo, size).map_err(|e| format!("{} colour: {e}", m.name))?;
         let n = decode(m.nrh, size).map_err(|e| format!("{} normals: {e}", m.name))?;
+        // the mean colour (of the leaves alone, on a card)
         let mut sum = [0.0f64; 3];
-        for px in a.pixels() {
-            for k in 0..3 {
-                sum[k] += table[px[k] as usize] as f64;
+        let mut count = 0.0f64;
+        for (px, t) in a.pixels().zip(n.pixels()) {
+            if !m.cutout || t[2] > 127 {
+                for k in 0..3 {
+                    sum[k] += table[px[k] as usize] as f64;
+                }
+                count += 1.0;
             }
         }
-        let count = (size * size) as f64;
+        let count = count.max(1.0);
         set.means.push([(sum[0] / count) as f32, (sum[1] / count) as f32, (sum[2] / count) as f32]);
-        push_mips(&mut set.albedo, a.into_raw(), size, Some(&table));
-        push_mips(&mut set.nrh, n.into_raw(), size, None);
+        push_mips(&mut set.albedo, a.into_raw(), size, Some(&table), false);
+        push_mips(&mut set.nrh, n.into_raw(), size, None, m.cutout);
     }
     Ok(set)
 }
@@ -113,9 +147,34 @@ fn srgb_byte(v: f32) -> u8 {
     (e * 255.0 + 0.5) as u8
 }
 
+/// The share of texels whose blue channel (a card's opacity) times `scale` reaches one half.
+fn coverage(texels: &[u8], scale: f32) -> f32 {
+    let solid = texels.chunks_exact(4).filter(|t| t[2] as f32 * scale >= 127.5).count();
+    solid as f32 / (texels.len() / 4).max(1) as f32
+}
+
+/// Scales a level's opacity so as many texels pass the cut-out test as on the full-size card (Castaño's
+/// coverage-preserving mipmaps): averaging otherwise thins leaves out level by level.
+fn keep_coverage(texels: &mut [u8], target: f32) {
+    let (mut lo, mut hi) = (1.0f32, 8.0f32);
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if coverage(texels, mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    for t in texels.chunks_exact_mut(4) {
+        t[2] = (t[2] as f32 * hi).min(255.0) as u8;
+    }
+}
+
 /// Appends a layer's whole mip chain, each level a 2x2 box average of the one above (in linear light for colour).
-fn push_mips(levels: &mut [Vec<u8>], mut texels: Vec<u8>, size: u32, srgb: Option<&[f32; 256]>) {
+/// `cutout` keeps the opacity coverage of the first level in every smaller one.
+fn push_mips(levels: &mut [Vec<u8>], mut texels: Vec<u8>, size: u32, srgb: Option<&[f32; 256]>, cutout: bool) {
     let mut s = size as usize;
+    let target = if cutout { coverage(&texels, 1.0) } else { 0.0 };
     for level in levels.iter_mut() {
         level.extend_from_slice(&texels);
         if s == 1 {
@@ -134,6 +193,9 @@ fn push_mips(levels: &mut [Vec<u8>], mut texels: Vec<u8>, size: u32, srgb: Optio
                     };
                 }
             }
+        }
+        if cutout {
+            keep_coverage(&mut next, target);
         }
         texels = next;
         s = h;
@@ -159,6 +221,24 @@ mod tests {
             let t = &set.nrh[6][k * 4..k * 4 + 4];
             for c in 0..2 {
                 assert!((t[c] as i32 - 128).abs() < 24, "{}: normals lean ({}, {})", m.name, t[0], t[1]);
+            }
+        }
+    }
+
+    /// A leaf card's smaller levels keep about as many solid texels as the full-size card.
+    #[test]
+    fn leaf_cards_keep_their_coverage() {
+        let set = load(64).expect("the built-in textures decode");
+        let per = |level: usize| (64usize >> level).pow(2) * 4;
+        for (k, m) in MATERIALS.iter().enumerate().filter(|(_, m)| m.cutout) {
+            let layer = |level: usize| &set.nrh[level][k * per(level)..(k + 1) * per(level)];
+            let full = coverage(layer(0), 1.0);
+            assert!(full > 0.1 && full < 0.7, "{}: {full}", m.name);
+            for level in 1..5 {
+                let c = coverage(layer(level), 1.0);
+                // (a level of n texels can only be off by whole texels)
+                let slack = 0.06 + 2.0 / (64usize >> level).pow(2) as f32;
+                assert!((c - full).abs() < slack, "{} level {level}: {c} vs {full}", m.name);
             }
         }
     }

@@ -24,3 +24,27 @@ gives a surface stays the base colour.
 | leaves | [ScatteredLeaves008](https://ambientcg.com/view?id=ScatteredLeaves008) | no | 1.2 m | `296076fbe07e658b8762c79859b9f56f54ca2693acc5448ead8ae40055f62e64` |
 | concrete | [Concrete034](https://ambientcg.com/view?id=Concrete034) | yes | 3 m | `5839d284d94ffb8d2a56df742ec522b13dd311c52dbd42b8fd33f0409ceedb81` |
 | plaster | [Plaster001](https://ambientcg.com/view?id=Plaster001) | yes | 2.5 m | `944b4831016e42ace4a89422e4e7190912ca2f7fed6f561354c48ec7bb54d3a4` |
+| bark | [Bark012](https://ambientcg.com/view?id=Bark012) | no | 1.1 m (around a trunk, in whole repeats) | `6e26e4c24fe53cf564909b371afbfc84041d9077f39bf8eb4ae16951df1c4763` |
+| corrugated | [CorrugatedSteel005](https://ambientcg.com/view?id=CorrugatedSteel005) | yes | 1.4 m | `4198faced790c75c551750d323ef384ea1ab353463b2067f44f8e5f5ff2d1a09` |
+| dirt | [Ground110](https://ambientcg.com/view?id=Ground110) | no | 2.5 m | `5c4ba182af130afbf297bc167205c2640f3ea9e0df921fbe0c423ac68004f356` |
+| pavers | [PavingStones136](https://ambientcg.com/view?id=PavingStones136) | yes | 2.4 m | `a0934b008683333265e061319aa1ceb018b3a721969147606415033b27a13ae3` |
+| trim | [PaintedWood009C](https://ambientcg.com/view?id=PaintedWood009C) | yes | 1.6 m | `8cf82da3036a33a681dceb8c25a7e3f203d08d687f719969f7c060d3f09f0997` |
+| fabric | [Fabric030](https://ambientcg.com/view?id=Fabric030) | yes | 0.8 m | `82d4d00ccf901cf4707c5489005945ab8574933fc60437e26c6737f0436699e0` |
+
+## Leaf cards
+
+The tree crowns are cards cut from ambientCG's photo-scanned leaf sets (also CC0 1.0, downloaded on 2026-12-28 as the
+1K JPG packages). `engine/tools/bake_foliage.py` finds each whole leaf in a set's opacity map, then lays copies along
+drawn twigs into a 512 px card. The card's albedo is premultiplied and its colour is spread into the clear area, so
+mipmaps don't fringe. Its `_nrh.jpg` keeps the leaves' normals in red and green and puts the opacity in blue. The
+engine keeps each card's coverage the same at every mip level, so distant crowns don't thin out.
+
+| Engine card | ambientCG set | What it holds | Package SHA-256 |
+| --- | --- | --- | --- |
+| leaves_broad | [LeafSet024](https://ambientcg.com/view?id=LeafSet024) | a twig of broad leaves (linden, street trees, bushes) | `5038f0dfb53647b2eed16adb9043f530f82a4fde3321f91ae59df74ba2f7ace1` |
+| leaves_maple | [LeafSet010](https://ambientcg.com/view?id=LeafSet010) | a twig of lobed leaves (maple) | `b72dbfeac10c42cbe17d34b4d744c19acdc818c064159ee9258e7e77648f3792` |
+| leaves_oak | [LeafSet016](https://ambientcg.com/view?id=LeafSet016) | a twig of oak leaves | `c624926d28eeabc266ee942a1a0dc4aa559b10d575f3a37ecaa71915cde02220` |
+| needles | [LeafSet019](https://ambientcg.com/view?id=LeafSet019) | needle sprigs on a branchlet (spruce) | `3654e5cd156ee99192ca0d006f08bdb6d1470f6a9686be2dfad625b37a135d55` |
+
+Only the JPG maps in each package were read; the packages' other files (Blender, USD and Godot material files) were
+not opened.

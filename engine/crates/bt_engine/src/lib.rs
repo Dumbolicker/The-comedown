@@ -6,6 +6,7 @@ pub mod clock;
 pub mod grade;
 pub mod destruct;
 pub mod materials;
+pub mod mesh;
 pub mod nav;
 pub mod physics;
 pub mod ragdoll;

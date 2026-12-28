@@ -1,21 +1,27 @@
 # Bakes ambientCG 1K sets into the engine's 512 px pair per material:
 #   <name>_albedo.jpg  colour times a little ambient occlusion (grey for paintable surfaces the game tints)
 #   <name>_nrh.jpg     R, G: OpenGL-style normal x, y; B: roughness
+# Usage: python3 -I bake_pbr.py SRC OUT [name...]   (SRC holds one extracted folder per set; names pick sets to redo)
 import sys, os
 import numpy as np
-from PIL import Image
-src, out = sys.argv[1], sys.argv[2]
+from PIL import Image, ImageFile
+ImageFile.MAXBLOCK = 1 << 24  # room for optimised Huffman tables of busy images
+src, out, only = sys.argv[1], sys.argv[2], set(sys.argv[3:])
 # engine name, ambientCG id, paintable (grey detail tinted by the game's colour)
 SETS = [
     ("brick", "Bricks101", False), ("siding", "WoodSiding009", True), ("asphalt", "Asphalt031", True),
     ("grass", "Grass004", False), ("shingles", "WoodSiding013", True), ("planks", "Planks037A", False),
     ("tile", "Tiles139", True), ("metal", "PaintedMetal004", True), ("leaves", "ScatteredLeaves008", False),
     ("concrete", "Concrete034", True), ("plaster", "Plaster001", True),
+    ("bark", "Bark012", False), ("corrugated", "CorrugatedSteel005", True), ("dirt", "Ground110", False),
+    ("pavers", "PavingStones136", True), ("trim", "PaintedWood009C", True), ("fabric", "Fabric030", True),
 ]
 N = 512
 def load(path, mode):
     return Image.open(path).convert(mode).resize((N, N), Image.LANCZOS)
 for name, aid, paint in SETS:
+    if only and name not in only:
+        continue
     d = os.path.join(src, aid)
     f = lambda m: os.path.join(d, f"{aid}_1K-JPG_{m}.jpg")
     col = np.asarray(load(f("Color"), "RGB"), dtype=np.float32) / 255.0

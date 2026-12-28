@@ -32,7 +32,7 @@ impl GroundMask {
         let mut on_ground: Vec<(f32, &DrawItem, [f32; 4])> = Vec::new();
         let mut paved = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for it in items {
-            if matches!(it.shape, Shape::Capsule { .. }) {
+            if matches!(it.shape, Shape::Capsule { .. } | Shape::Mesh(_)) {
                 continue;
             }
             let (lo, hi) = bounds(it);

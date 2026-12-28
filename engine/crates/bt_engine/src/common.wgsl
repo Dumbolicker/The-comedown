@@ -22,8 +22,8 @@ struct Globals {
     light_pos: array<vec4<f32>, 8>,     // xyz: position, w: radius
     light_color: array<vec4<f32>, 8>,   // rgb: colour times intensity
     pushers: array<vec4<f32>, 8>,       // xyz: something that flattens the grass, w: its radius (0: unused)
-    layers: array<vec4<f32>, 12>,       // rgb: the texture's mean colour (linear), w: repeats per metre
-    layer_params: array<vec4<f32>, 12>, // x: normal strength, y: roughness scale, z: metallic
+    layers: array<vec4<f32>, 21>,       // rgb: the texture's mean colour (linear), w: repeats per metre
+    layer_params: array<vec4<f32>, 21>, // x: normal strength, y: roughness scale, z: metallic
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;

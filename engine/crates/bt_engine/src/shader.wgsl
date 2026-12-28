@@ -13,7 +13,9 @@ struct VIn {
     @location(5) m3: vec4<f32>,
     @location(6) color: vec4<f32>,
     @location(7) extra: vec4<f32>,   // x: glow (0 lit .. 1 self-lit), y: pattern id, z: emission
-    @location(8) mat: vec4<f32>,     // x: roughness, y: metallic, z: 1 to map textures in the object's own frame
+    @location(8) mat: vec4<f32>,     // x: roughness, y: metallic, z: texture mapping (0 world, 1 object, 2 mesh, 3 leaf card), w: wind
+    @location(9) uv: vec2<f32>,
+    @location(10) vx: vec4<f32>,     // the vertex's own x: wind bend (metres), y: flutter, z: ambient occlusion
 };
 
 struct VOut {
@@ -21,53 +23,107 @@ struct VOut {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    @location(3) light_clip: vec4<f32>,
-    @location(4) extra: vec4<f32>,
-    @location(5) mat: vec4<f32>,
-    @location(6) tex_pos: vec3<f32>,  // where textures are looked up: world space, or the object's frame (scaled)
-    @location(7) tex_n: vec3<f32>,    // the normal in that space
-    @location(8) rot0: vec3<f32>,     // that space's x and y axes in world space (identity for world space)
-    @location(9) rot1: vec3<f32>,
+    @location(3) extra: vec4<f32>,    // x: glow, y: pattern, z: emission, w: rounded-edge radius (boxes)
+    @location(4) mat: vec4<f32>,      // x: roughness, y: metallic, z: texture mapping, w: the vertex's ambient occlusion
+    @location(5) tex_pos: vec3<f32>,  // where projected textures are looked up: world space, or the object's frame
+    @location(6) tex_n: vec3<f32>,    // the normal in that space
+    @location(7) rot0: vec3<f32>,     // the object's x and y axes in world space
+    @location(8) rot1: vec3<f32>,
+    @location(9) uv: vec2<f32>,
+    @location(10) box_p: vec3<f32>,   // the point in the object's frame, metres from its centre (rounded edges)
+    @location(11) box_h: vec3<f32>,   // the object's half size
 };
 
 fn model_of(v: VIn) -> mat4x4<f32> {
     return mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
 }
 
+// Trees and bushes lean downwind and rock with the gusts; their leaves flutter. Each copy keeps its own rhythm.
+fn sway_offset(v: VIn, world: vec3<f32>) -> vec3<f32> {
+    let k = v.mat.w * g.wind.z;
+    if (k <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let t = g.fog.w;
+    let phase = dot(v.m3.xz, vec2<f32>(0.37, 0.61));
+    let gust = 0.55 + 0.45 * sin(t * 0.43 + phase * 0.2) * sin(t * 0.71 + phase * 0.13);
+    let rock = 0.4 + 0.6 * (0.5 + 0.5 * sin(t * 1.4 + phase));
+    var off = vec3<f32>(g.wind.x, 0.0, g.wind.y) * (v.vx.x * k * gust * rock);
+    let w = world * vec3<f32>(2.1, 1.3, 1.7);
+    let flutter = vec3<f32>(sin(t * 7.3 + w.x + w.y), sin(t * 6.1 + w.z), sin(t * 8.1 + w.y + w.z));
+    return off + flutter * (v.vx.y * k * 0.035);
+}
+
 @vertex
 fn vs_main(v: VIn) -> VOut {
     let m = model_of(v);
-    let world = m * vec4<f32>(v.pos, 1.0);
+    var world = (m * vec4<f32>(v.pos, 1.0)).xyz;
+    world = world + sway_offset(v, world);
     // The model matrix is translation * rotation * scale, so the normal transform is rotation * (1 / scale).
     let s = max(vec3<f32>(length(v.m0.xyz), length(v.m1.xyz), length(v.m2.xyz)), vec3<f32>(1e-6));
     let rot = mat3x3<f32>(v.m0.xyz / s.x, v.m1.xyz / s.y, v.m2.xyz / s.z);
     var o: VOut;
-    o.clip = g.view_proj * world;
-    o.world = world.xyz;
+    o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    o.world = world;
     o.normal = normalize(rot * (v.normal / s));
     o.color = v.color;
-    o.light_clip = g.light_view_proj * world;
     o.extra = v.extra;
-    o.mat = v.mat;
-    if (v.mat.z > 0.5) {
+    o.mat = vec4<f32>(v.mat.xyz, v.vx.z);
+    o.rot0 = rot[0];
+    o.rot1 = rot[1];
+    if (i32(v.mat.z + 0.5) == 1) {
         // moving pieces keep their texture as they tumble
         o.tex_pos = v.pos * s;
         o.tex_n = normalize(v.normal / s);
-        o.rot0 = rot[0];
-        o.rot1 = rot[1];
     } else {
         // scenery lines up across neighbouring boxes
-        o.tex_pos = world.xyz;
+        o.tex_pos = world;
         o.tex_n = o.normal;
-        o.rot0 = vec3<f32>(1.0, 0.0, 0.0);
-        o.rot1 = vec3<f32>(0.0, 1.0, 0.0);
     }
+    o.uv = v.uv;
+    o.box_p = v.pos * s;
+    o.box_h = s * 0.5;
     return o;
 }
 
 @vertex
 fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
-    return g.light_view_proj * model_of(v) * vec4<f32>(v.pos, 1.0);
+    let world = (model_of(v) * vec4<f32>(v.pos, 1.0)).xyz;
+    return g.light_view_proj * vec4<f32>(world + sway_offset(v, world), 1.0);
+}
+
+// How solid a leaf card is at a point: its texture's opacity, or with textures off a ragged blob.
+fn card_alpha(uv: vec2<f32>, layer: i32, uvx: vec2<f32>, uvy: vec2<f32>) -> f32 {
+    if (g.info.z > 0.5) {
+        return textureSampleGrad(nrh_tex, mat_sampler, uv, layer, uvx, uvy).b;
+    }
+    let d = length((uv - vec2<f32>(0.5, 0.55)) * vec2<f32>(2.0, 2.2));
+    return 1.0 - d + (noise2(uv * 9.0) - 0.5) * 0.7;
+}
+
+struct CutOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) layer: f32,
+};
+
+@vertex
+fn vs_shadow_cut(v: VIn) -> CutOut {
+    let world = (model_of(v) * vec4<f32>(v.pos, 1.0)).xyz;
+    var o: CutOut;
+    o.clip = g.light_view_proj * vec4<f32>(world + sway_offset(v, world), 1.0);
+    o.uv = v.uv;
+    o.layer = v.extra.y - 1.0;
+    return o;
+}
+
+@fragment
+fn fs_shadow_cut(i: CutOut) {
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
+    if (card_alpha(i.uv, i32(i.layer + 0.5), uvx, uvy) < 0.5) {
+        discard;
+    }
 }
 
 struct Surface {
@@ -89,7 +145,20 @@ fn axis_frame(axis: i32, s: f32) -> mat3x3<f32> {
     return mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, -s), vec3<f32>(0.0, s, 0.0));
 }
 
-fn surface(i: VOut, dx: vec3<f32>, dy: vec3<f32>) -> Surface {
+// A box's edges, rounded in the shading: near an edge the normal leans toward the neighbouring face, halfway there
+// at the edge itself, so edges catch the light like anything made rather than cut.
+fn rounded_edge(i: VOut, n: vec3<f32>, n_geo: vec3<f32>) -> vec3<f32> {
+    let h = max(i.box_h, vec3<f32>(1e-4));
+    let r = min(i.extra.w, min(h.x, min(h.y, h.z)));
+    let rot = mat3x3<f32>(i.rot0, i.rot1, cross(i.rot0, i.rot1));
+    let nl = transpose(rot) * n_geo;
+    let across = vec3<f32>(1.0) - step(vec3<f32>(0.5), abs(nl));
+    let t = clamp(vec3<f32>(1.0) - (h - abs(i.box_p)) / r, vec3<f32>(0.0), vec3<f32>(1.0));
+    let lean = sign(i.box_p) * t * t * across;
+    return normalize(n + rot * lean);
+}
+
+fn surface(i: VOut, dx: vec3<f32>, dy: vec3<f32>, uvx: vec2<f32>, uvy: vec2<f32>) -> Surface {
     var s: Surface;
     let n_geo = normalize(i.normal);
     s.albedo = i.color.rgb;
@@ -97,48 +166,71 @@ fn surface(i: VOut, dx: vec3<f32>, dy: vec3<f32>) -> Surface {
     s.rough = clamp(i.mat.x, 0.03, 1.0);
     s.metal = clamp(i.mat.y, 0.0, 1.0);
     let id = i32(i.extra.y + 0.5);
-    if (id <= 0 || id > 12) {
-        return s;
-    }
-    if (g.info.z > 0.5) {
+    let mode = i32(i.mat.z + 0.5);
+    if (id > 0 && id <= 21 && g.info.z > 0.5) {
         let layer = id - 1;
         let lp = g.layers[layer];
         let pp = g.layer_params[layer];
-        let tn = normalize(i.tex_n);
-        let a = abs(tn);
-        var w = a * a;
-        w = w * w;
-        w = w * w;
-        if (id == 5) {
-            // shingle rows run along a roof's slope: project them from the sides only
-            w.y = select(0.0, 1.0, a.x < 0.05 && a.z < 0.05);
-        }
-        w = w / max(w.x + w.y + w.z, 1e-5);
-        var alb = vec3<f32>(0.0);
-        var bump = vec3<f32>(0.0);
-        var rough = 0.0;
-        for (var ax = 0; ax < 3; ax = ax + 1) {
-            let wk = w[ax];
-            if (wk > 0.02) {
-                let f = axis_frame(ax, select(-1.0, 1.0, tn[ax] >= 0.0));
-                let rep = lp.w;
-                let uv = vec2<f32>(dot(i.tex_pos, f[0]), -dot(i.tex_pos, f[1])) * rep;
-                let gx = vec2<f32>(dot(dx, f[0]), -dot(dx, f[1])) * rep;
-                let gy = vec2<f32>(dot(dy, f[0]), -dot(dy, f[1])) * rep;
-                let c = textureSampleGrad(albedo_tex, mat_sampler, uv, layer, gx, gy).rgb;
-                let t = textureSampleGrad(nrh_tex, mat_sampler, uv, layer, gx, gy).rgb;
-                let nt = (t.xy * 2.0 - 1.0) * pp.x;
-                alb = alb + c * wk;
-                bump = bump + (f[0] * nt.x + f[1] * nt.y) * wk;
-                rough = rough + t.z * wk;
+        if (mode >= 2) {
+            // the mesh's own coordinates (metres, or across a leaf card), with a tangent frame from the screen-space
+            // derivatives of position and coordinates (no tangents stored)
+            let rep = select(lp.w, 1.0, mode == 3);
+            let uv = i.uv * rep;
+            let c = textureSampleGrad(albedo_tex, mat_sampler, uv, layer, uvx * rep, uvy * rep).rgb;
+            let t = textureSampleGrad(nrh_tex, mat_sampler, uv, layer, uvx * rep, uvy * rep).rgb;
+            let p1 = cross(dy, n_geo);
+            let p2 = cross(n_geo, dx);
+            let tg = p1 * uvx.x + p2 * uvy.x;
+            let bt = p1 * uvx.y + p2 * uvy.y;
+            let inv = inverseSqrt(max(max(dot(tg, tg), dot(bt, bt)), 1e-24));
+            let nt = (t.xy * 2.0 - 1.0) * pp.x;
+            // image-up is against v (the images' rows run downward)
+            s.n = normalize(n_geo + (tg * nt.x - bt * nt.y) * inv);
+            s.albedo = i.color.rgb * c / max(lp.rgb, vec3<f32>(0.02));
+            s.rough = select(clamp(t.z * pp.y, 0.03, 1.0), pp.y, mode == 3);
+        } else {
+            let tn = normalize(i.tex_n);
+            let a = abs(tn);
+            var w = a * a;
+            w = w * w;
+            w = w * w;
+            if (id == 5) {
+                // shingle rows run along a roof's slope: project them from the sides only
+                w.y = select(0.0, 1.0, a.x < 0.05 && a.z < 0.05);
             }
+            w = w / max(w.x + w.y + w.z, 1e-5);
+            var alb = vec3<f32>(0.0);
+            var bump = vec3<f32>(0.0);
+            var rough = 0.0;
+            for (var ax = 0; ax < 3; ax = ax + 1) {
+                let wk = w[ax];
+                if (wk > 0.02) {
+                    let f = axis_frame(ax, select(-1.0, 1.0, tn[ax] >= 0.0));
+                    let rep = lp.w;
+                    let uv = vec2<f32>(dot(i.tex_pos, f[0]), -dot(i.tex_pos, f[1])) * rep;
+                    let gx = vec2<f32>(dot(dx, f[0]), -dot(dx, f[1])) * rep;
+                    let gy = vec2<f32>(dot(dy, f[0]), -dot(dy, f[1])) * rep;
+                    let c = textureSampleGrad(albedo_tex, mat_sampler, uv, layer, gx, gy).rgb;
+                    let t = textureSampleGrad(nrh_tex, mat_sampler, uv, layer, gx, gy).rgb;
+                    let nt = (t.xy * 2.0 - 1.0) * pp.x;
+                    alb = alb + c * wk;
+                    bump = bump + (f[0] * nt.x + f[1] * nt.y) * wk;
+                    rough = rough + t.z * wk;
+                }
+            }
+            var rot = mat3x3<f32>(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0));
+            if (mode == 1) {
+                rot = mat3x3<f32>(i.rot0, i.rot1, cross(i.rot0, i.rot1));
+            }
+            s.n = normalize(rot * normalize(tn + bump));
+            // the texture adds detail; the colour the game asked for stays the average
+            s.albedo = i.color.rgb * alb / max(lp.rgb, vec3<f32>(0.02));
+            s.rough = clamp(rough * pp.y, 0.03, 1.0);
         }
-        let rot = mat3x3<f32>(i.rot0, i.rot1, cross(i.rot0, i.rot1));
-        s.n = normalize(rot * normalize(tn + bump));
-        // the texture adds detail; the colour the game asked for stays the average
-        s.albedo = i.color.rgb * alb / max(lp.rgb, vec3<f32>(0.02));
-        s.rough = clamp(rough * pp.y, 0.03, 1.0);
         s.metal = max(s.metal, pp.z);
+    }
+    if (i.extra.w > 0.0) {
+        s.n = rounded_edge(i, s.n, n_geo);
     }
     // puddles on level asphalt and concrete near the ground: darker damp rims, then standing water
     if ((id == 3 || id == 10) && g.info.w > 0.0 && n_geo.y > 0.9 && i.world.y < 0.4) {
@@ -206,14 +298,14 @@ fn direct(s: Surface, f0: vec3<f32>, diff: vec3<f32>, v: vec3<f32>, l: vec3<f32>
     return (diff * (vec3<f32>(1.0) - f) + PI * spec) * nl;
 }
 
-fn shade(i: VOut, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
-    let s = surface(i, dx, dy);
+fn shade(i: VOut, dx: vec3<f32>, dy: vec3<f32>, uvx: vec2<f32>, uvy: vec2<f32>) -> vec3<f32> {
+    let s = surface(i, dx, dy, uvx, uvy);
     let n_geo = normalize(i.normal);
     let v = normalize(g.camera_pos.xyz - i.world);
     let l = normalize(g.sun_dir.xyz);
     let f0 = mix(vec3<f32>(0.04), s.albedo, s.metal);
     let diff = s.albedo * (1.0 - s.metal);
-    let lit = sun_visibility(i.light_clip, max(dot(n_geo, l), 0.0));
+    let lit = sun_visibility(g.light_view_proj * vec4<f32>(i.world, 1.0), max(dot(n_geo, l), 0.0));
     var c = direct(s, f0, diff, v, l) * g.sun_color.rgb * lit;
     shade_spec = direct_spec * g.sun_color.rgb * lit;
     let count = i32(g.info.x);
@@ -231,11 +323,16 @@ fn shade(i: VOut, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
         }
     }
     // ambient: sky above, ground below, darker right at the ground
-    let contact = mix(0.72, 1.0, clamp(i.world.y / 0.6, 0.0, 1.0));
+    let contact = mix(0.72, 1.0, clamp(i.world.y / 0.6, 0.0, 1.0)) * i.mat.w;
     let amb = mix(g.ground.rgb, mix(g.sky_horizon.rgb, g.sky_top.rgb, 0.6), s.n.y * 0.5 + 0.5) * 0.7 * contact;
     let nv = max(dot(s.n, v), 1e-4);
     let spec_w = env_brdf(f0, s.rough, nv);
     c = c + diff * amb * (vec3<f32>(1.0) - spec_w);
+    if (i32(i.mat.z + 0.5) == 3) {
+        // sunlight through the leaves: strongest looking toward the sun, a little on the far side of any leaf
+        let through = pow(max(dot(-v, l), 0.0), 3.0) * 0.55 + max(dot(-s.n, l), 0.0) * 0.2;
+        c = c + diff * g.sun_color.rgb * vec3<f32>(0.95, 1.0, 0.6) * (lit * through);
+    }
     // reflections: the sky (blurrier the rougher the surface), or the reflection pass on level ground
     let r = reflect(-v, s.n);
     let avg_sky = mix(g.sky_horizon.rgb, g.sky_top.rgb, 0.5) * 0.8;
@@ -272,7 +369,22 @@ fn shade(i: VOut, dx: vec3<f32>, dy: vec3<f32>) -> vec3<f32> {
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let dx = dpdx(i.tex_pos);
     let dy = dpdy(i.tex_pos);
-    return vec4<f32>(encode_target(shade(i, dx, dy)), distance(g.camera_pos.xyz, i.world));
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
+    return vec4<f32>(encode_target(shade(i, dx, dy, uvx, uvy)), distance(g.camera_pos.xyz, i.world));
+}
+
+// Leaf cards: cut out along the leaves before any lighting is worked out.
+@fragment
+fn fs_cutout(i: VOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(i.tex_pos);
+    let dy = dpdy(i.tex_pos);
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
+    if (card_alpha(i.uv, i32(i.extra.y + 0.5) - 1, uvx, uvy) < 0.5) {
+        discard;
+    }
+    return vec4<f32>(encode_target(shade(i, dx, dy, uvx, uvy)), distance(g.camera_pos.xyz, i.world));
 }
 
 // Glass, water and flames: premultiplied alpha, drawn after everything solid (the blend keeps the distance).
@@ -280,8 +392,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
 fn fs_clear(i: VOut) -> @location(0) vec4<f32> {
     let dx = dpdx(i.tex_pos);
     let dy = dpdy(i.tex_pos);
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
     let a = i.color.a;
-    let c = shade(i, dx, dy);
+    let c = shade(i, dx, dy, uvx, uvy);
     // glossy glass and water reflect at full strength over what shows through; smoke and flames just fade
     let glossy = 1.0 - smoothstep(0.15, 0.45, i.mat.x);
     let spec = shade_spec * glossy;
@@ -293,10 +407,24 @@ fn fs_clear(i: VOut) -> @location(0) vec4<f32> {
 fn fs_mirror(i: VOut) -> @location(0) vec4<f32> {
     let dx = dpdx(i.tex_pos);
     let dy = dpdy(i.tex_pos);
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
     if (i.world.y < g.misc.y + 0.02) {
         discard;
     }
-    return vec4<f32>(shade(i, dx, dy), 1.0);
+    return vec4<f32>(shade(i, dx, dy, uvx, uvy), 1.0);
+}
+
+@fragment
+fn fs_mirror_cut(i: VOut) -> @location(0) vec4<f32> {
+    let dx = dpdx(i.tex_pos);
+    let dy = dpdy(i.tex_pos);
+    let uvx = dpdx(i.uv);
+    let uvy = dpdy(i.uv);
+    if (i.world.y < g.misc.y + 0.02 || card_alpha(i.uv, i32(i.extra.y + 0.5) - 1, uvx, uvy) < 0.5) {
+        discard;
+    }
+    return vec4<f32>(shade(i, dx, dy, uvx, uvy), 1.0);
 }
 
 struct SkyOut {

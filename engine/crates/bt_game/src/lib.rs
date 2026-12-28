@@ -7,6 +7,7 @@ pub mod game;
 pub mod hud;
 pub mod input;
 pub mod menu;
+pub mod models;
 pub mod people;
 pub mod platform;
 pub mod player;

@@ -76,6 +76,7 @@ pub const LINES_CALL: [&str; 6] =
 /// What a renderer was last given (see `App::sync_renderer`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct RenderSync {
+    meshes: bool,
     statics: u64,
     quality: Option<Quality>,
 }
@@ -1426,6 +1427,11 @@ impl App {
 
     /// Brings a renderer up to date with this frame: the static scenery when the town changed, the quality, the light.
     pub fn sync_renderer(&self, r: &mut Renderer, sync: &mut RenderSync) {
+        if !sync.meshes {
+            r.set_meshes(crate::models::library());
+            sync.meshes = true;
+            sync.statics = u64::MAX;
+        }
         if sync.statics != self.statics_version {
             r.set_static(&self.world.town.statics);
             sync.statics = self.statics_version;
