@@ -54,7 +54,9 @@ pub const MATERIALS: [MaterialInfo; 21] = [
     set!("brick", 1.65, 1.0, 1.0),
     set!("siding", 1.2, 0.8, 1.0),
     set!("asphalt", 3.0, 0.7, 1.0),
-    set!("grass", 2.0, 0.8, 1.0),
+    // the grass and dirt scans' roughness maps average 0.26 and 0.54, glossy enough to mirror the sky across a lawn;
+    // scaled so both average about 0.86, a rough, matte surface
+    set!("grass", 2.0, 0.8, 3.3),
     set!("shingles", 1.0, 1.0, 1.0),
     set!("planks", 1.9, 0.8, 0.9),
     set!("tile", 1.8, 0.8, 0.75),
@@ -64,7 +66,7 @@ pub const MATERIALS: [MaterialInfo; 21] = [
     set!("plaster", 2.5, 0.5, 1.0),
     set!("bark", 1.1, 1.2, 1.0),
     set!("corrugated", 1.4, 1.0, 0.9),
-    set!("dirt", 2.5, 0.9, 1.0),
+    set!("dirt", 2.5, 0.9, 1.6),
     set!("pavers", 2.4, 0.7, 1.0),
     set!("trim", 1.6, 0.5, 0.9),
     set!("fabric", 0.8, 0.6, 1.0),
@@ -124,11 +126,7 @@ pub fn load(size: u32) -> Result<MaterialSet, String> {
 
 fn decode(bytes: &[u8], size: u32) -> Result<RgbaImage, String> {
     let img = image::load_from_memory_with_format(bytes, ImageFormat::Jpeg).map_err(|e| e.to_string())?.to_rgba8();
-    Ok(if img.width() != size || img.height() != size {
-        image::imageops::resize(&img, size, size, image::imageops::FilterType::Triangle)
-    } else {
-        img
-    })
+    Ok(if img.width() != size || img.height() != size { image::imageops::resize(&img, size, size, image::imageops::FilterType::Triangle) } else { img })
 }
 
 /// sRGB byte to linear light.

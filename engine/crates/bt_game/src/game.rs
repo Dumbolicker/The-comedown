@@ -40,6 +40,9 @@ pub enum Device {
     Touch,
 }
 
+/// People out walking, shared out by how busy each block's sidewalks are.
+pub const WALKERS: usize = 44;
+
 /// Where the frame's time went, ms, summed since the last `take` (the review bot reads it once a second).
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Prof {
@@ -199,7 +202,7 @@ impl App {
         };
         let profile: Profile = load_json(store.as_ref(), PROFILE_KEY);
         let mut world = World::new(seed);
-        let people = People::new(&mut world, seed, 34);
+        let people = People::new(&mut world, seed, WALKERS);
         let spawn = world.town.spawn;
         let yaw = world.town.spawn_yaw;
         let player = Player::new(&mut world, spawn, yaw, &profile.outfit);
@@ -300,7 +303,7 @@ impl App {
         let town_seed = self.seed % 1000;
         self.world = World::new(town_seed);
         self.statics_version += 1;
-        self.people = People::new(&mut self.world, self.seed, 34);
+        self.people = People::new(&mut self.world, self.seed, WALKERS);
         let spawn = self.world.town.spawn;
         let yaw = self.world.town.spawn_yaw;
         self.player = Player::new(&mut self.world, spawn, yaw, &self.profile.outfit);
@@ -1236,8 +1239,9 @@ impl App {
             let mut beam = c;
             beam[3] = 0.16;
             self.items.push(DrawItem::new(Shape::Cylinder, s.pos + Vec3::Y * 3.0, Quat::IDENTITY, Vec3::new(0.5, 6.0, 0.5), beam).glow(1.0).emit(0.8));
-            self.items
-                .push(DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0).emit(1.2));
+            self.items.push(
+                DrawItem::new(Shape::Cylinder, s.pos - Vec3::Y * 0.33, Quat::IDENTITY, Vec3::new(0.9, 0.02, 0.9), [c[0], c[1], c[2], 0.45]).glow(1.0).emit(1.2),
+            );
             near.push((s.pos.distance_squared(self.cam_eye), s.pos, c));
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1414,15 +1418,7 @@ impl App {
 
     /// The frame for the renderer.
     pub fn frame(&self) -> Frame<'_> {
-        Frame {
-            camera: self.camera,
-            items: &self.items,
-            lights: &self.lights,
-            post: self.post,
-            ui: self.ui.as_ref(),
-            time: self.time,
-            pushers: &self.pushers,
-        }
+        Frame { camera: self.camera, items: &self.items, lights: &self.lights, post: self.post, ui: self.ui.as_ref(), time: self.time, pushers: &self.pushers }
     }
 
     /// Brings a renderer up to date with this frame: the static scenery when the town changed, the quality, the light.

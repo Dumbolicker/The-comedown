@@ -86,18 +86,29 @@ fn tackle_knocks_down_a_walker() {
 #[test]
 fn thrown_props_break_condemned_walls_and_the_body_does_not() {
     let mut a = app(5);
-    let (si, center) =
-        a.world.structures.iter().enumerate().find(|(_, s)| s.condemned && !s.walls.is_empty()).map(|(i, s)| (i, s.center)).expect("a condemned structure");
-    // the nearest standing panel of its first wall, and a spot 3.5 m out from it
-    let wall = &a.world.structures[si].walls[0].wall;
-    let panel = wall.panels.iter().find(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0).expect("a panel");
-    let (ppos, prot) = a.world.physics.pose(panel.body);
-    // straight out from the wall, on the outside
-    let mut out = prot * Vec3::Z;
-    if out.dot(ppos - center) < 0.0 {
-        out = -out;
+    // a condemned house's ground-floor panel with open ground in front of it (porch posts, stoops, fences and garages
+    // would stop the throw), away from the door, and a spot 2.6 m out from it, straight out from the wall on the
+    // outside: a throw from there reaches the wall before it lands
+    let mut pick = None;
+    'find: for (si, s) in a.world.structures.iter().enumerate().filter(|(_, s)| s.condemned && s.kind == crate::town::StructKind::House) {
+        for w in &s.walls {
+            for p in w.wall.panels.iter().filter(|p| p.state == bt_engine::destruct::State::Standing && p.row == 0 && p.material.name != "glass") {
+                let (ppos, prot) = a.world.physics.pose(p.body);
+                let mut out = prot * Vec3::Z;
+                if out.dot(ppos - s.center) < 0.0 {
+                    out = -out;
+                }
+                let open = [0.4f32, 1.0, 1.6].iter().all(|&y| a.world.clear_line(ppos + out * 9.0 + Vec3::Y * y, ppos + out * 0.3 + Vec3::Y * (y - 0.4)));
+                let off_door = a.world.doors.iter().all(|d| d.spec.hinge.distance(ppos) > 2.5);
+                if open && off_door && !a.world.solid_at(ppos + out * 2.6 + Vec3::Y * 1.0, 0.6) {
+                    pick = Some((si, ppos, out));
+                    break 'find;
+                }
+            }
+        }
     }
-    let stand = ppos + out * 3.5;
+    let (si, ppos, out) = pick.expect("a condemned house wall with room in front of it");
+    let stand = ppos + out * 2.6;
     let before = a.world.structures[si].walls.iter().map(|w| w.wall.standing()).sum::<usize>();
 
     // 1. sprinting into it with the body: nothing breaks
@@ -218,13 +229,24 @@ fn tackle_walker(a: &mut App, n: usize) -> bool {
     a.people.list[i].down.is_some()
 }
 
+/// Whether someone other than a cop is close enough to see a walker go down (the game's witnesses look 30 m).
+fn watched(a: &App, i: usize) -> bool {
+    let v = a.people.list[i].pos;
+    a.people.list.iter().enumerate().any(|(j, p)| {
+        j != i && p.role != Role::Cop && !p.gone && p.down.is_none() && p.pos.distance(v) < 20.0 && a.world.clear_line(p.pos + Vec3::Y * 1.6, v + Vec3::Y * 0.8)
+    })
+}
+
 #[test]
 fn witnesses_phone_in_knockdowns_and_the_heat_lands() {
     let mut a = app(17);
     let mut downs = 0;
     let mut n = 0;
-    while downs < 3 && n < 10 {
-        if tackle_walker(&mut a, n) {
+    while downs < 3 && n < 40 {
+        // a walker someone can see: on a quiet side street nobody calls it in
+        let seen =
+            a.people.list.iter().enumerate().filter(|(_, p)| p.role == Role::Walker && p.down.is_none() && !p.gone).nth(n).is_some_and(|(i, _)| watched(&a, i));
+        if seen && tackle_walker(&mut a, n) {
             downs += 1;
         }
         n += 1;
@@ -503,11 +525,14 @@ fn spare_cops_walk_off_instead_of_vanishing() {
         a.people.bust_immune = 5.0;
         walking_max = walking_max.max(a.people.list.iter().filter(|p| p.role == Role::Cop && !p.gone && p.mode == Mode::OffDuty).count());
         let cam = a.camera.eye;
+        let look = (a.camera.target - cam).normalize_or_zero();
         for (i, p) in a.people.list.iter().enumerate() {
             if i < prev.len() && p.role == Role::Cop && p.gone && !prev[i].0 {
                 signed_off += 1;
                 let at = prev[i].1;
-                let seen = a.world.clear_line(cam, at + Vec3::Y * 1.0) || a.world.clear_line(cam, at + Vec3::Y * 1.8);
+                // in the picture (within 65° of where the camera points) and in its line of sight
+                let in_picture = (at + Vec3::Y * 1.2 - cam).normalize_or_zero().dot(look) >= 0.42;
+                let seen = in_picture && (a.world.clear_line(cam, at + Vec3::Y * 1.0) || a.world.clear_line(cam, at + Vec3::Y * 1.8));
                 println!("cop {i} signed off {:.0} m from the camera, {}", at.distance(cam), if seen { "in view" } else { "out of sight" });
                 if seen && at.distance(cam) < crate::world::DRAW_DISTANCE {
                     vanished_close += 1;

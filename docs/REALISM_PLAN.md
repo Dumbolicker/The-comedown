@@ -33,8 +33,10 @@ Requested on 15 Nov 2026:
 - [x] Houses rebuilt from real references (below)
 - [x] Street details: cobra-head street lights over the road, stop signs at residential corners, continental crosswalks around downtown, lane dashes at the real 10 ft / 30 ft rhythm, and car paint in real proportions
 - [x] Trailers rebuilt as lived-in single-wides you can walk into (below)
+- [x] The town replanned after a real county-seat town, with real street widths, lots and building types, about 3.1
+  times the old area, and the renderer culling by 48 m squares (`docs/TOWN_PLAN.md`)
 - [ ] R2 models (character style previews are in: try all 15 styles with K, see below)
-- [ ] R3 map ×5
+- [ ] R3 map ×5 (the town is now 3.1× and chunk-culled; districts beyond it are still to do)
 - [ ] R4 events, people and items
 
 ## Houses, from real references (15 Nov 2026)

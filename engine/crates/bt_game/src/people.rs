@@ -219,11 +219,17 @@ impl People {
             tick: 0,
         };
         let rings = world.town.rings.len();
+        // shared out by how busy each ring is: each walker goes to the ring furthest below its share so far
+        let weight: Vec<f32> = (0..rings).map(|r| world.town.ring_weight.get(r).copied().unwrap_or(1.0)).collect();
+        let total: f32 = weight.iter().sum();
+        let mut given = vec![0usize; rings];
         for k in 0..walkers {
             if rings == 0 {
                 break;
             }
-            let ring = k % rings;
+            let short = |r: usize| weight[r] / total * (k + 1) as f32 - given[r] as f32;
+            let ring = (0..rings).max_by(|&a, &b| short(a).total_cmp(&short(b))).unwrap_or(0);
+            given[ring] += 1;
             let n = world.town.rings[ring].len();
             let wp = p.rng.below(n);
             let a = world.town.rings[ring][wp];
@@ -1006,7 +1012,12 @@ pub fn draw_person(items: &mut Vec<DrawItem>, look: &Look, feet: Vec3, yaw: f32,
         }
     }
     if cop {
-        items.push(DrawItem::new(Shape::Box, chest + body * Vec3::new(0.09, 0.08, 0.115) * s, body, Vec3::new(0.06, 0.07, 0.01) * s, rgb(0xe6c35c)).glow(0.05).rough(0.3).metal(1.0));
+        items.push(
+            DrawItem::new(Shape::Box, chest + body * Vec3::new(0.09, 0.08, 0.115) * s, body, Vec3::new(0.06, 0.07, 0.01) * s, rgb(0xe6c35c))
+                .glow(0.05)
+                .rough(0.3)
+                .metal(1.0),
+        );
         items.push(DrawItem::new(Shape::Box, pelvis + rot * Vec3::new(0.0, 0.06, 0.0) * s, rot, Vec3::new(0.34, 0.06, 0.22) * s, rgb(0x111111)));
     }
     // legs: thighs swing about the hip; shins bend at the knee on the forward swing

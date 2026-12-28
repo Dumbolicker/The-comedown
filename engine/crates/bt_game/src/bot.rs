@@ -3,6 +3,7 @@
 //! wrong (falling through the world, getting stuck, NaNs, slow ticks, things flung into orbit).
 //!
 //! `borrowed_time --bot <out-dir> [--secs 240] [--size 1280x720] [--seed 7] [--no-render]`
+//! (`--showcase`, `--town`, `--hud` and `--boom` take fixed shots instead of playing)
 
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -524,6 +525,18 @@ pub fn blast_corner(w: &crate::world::World) -> Option<(Vec3, Vec3, Vec3, Vec3)>
     None
 }
 
+/// What the renderer drew for one screenshot.
+struct Drawn {
+    /// Scenery pieces drawn in the camera, shadow and mirror passes, and how many there are.
+    passes: [u32; 3],
+    total: u32,
+    /// Instanced draws, and triangles (the scenery's, then everything else's), all passes together.
+    calls: u32,
+    tris: [u64; 2],
+    /// The frame's own items: people, props, breakable walls.
+    items: usize,
+}
+
 fn shots_taken(dir: &std::path::Path) -> usize {
     std::fs::read_dir(dir).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "png")).count()).unwrap_or(0)
 }
@@ -577,6 +590,7 @@ pub fn main(args: &[String]) {
     };
     let mut quality = RenderSync::default();
     let mut shots: Vec<(String, f32)> = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
     let mut shoot = |app: &App, name: &str, renderer: &mut Option<Renderer>, sync: &mut RenderSync| {
         let Some(r) = renderer else { return };
         app.sync_renderer(r, sync);
@@ -587,6 +601,7 @@ pub fn main(args: &[String]) {
             let _ = img.save(out.join(format!("{name}.png")));
         }
         shots.push((name.to_string(), ms));
+        drawn.push(Drawn { passes: r.statics_drawn, total: r.statics_total, calls: r.draw_calls, tris: r.triangles, items: app.frame().items.len() });
     };
 
     let t_build = bt_engine::clock::now();
@@ -685,6 +700,95 @@ pub fn main(args: &[String]) {
             shoot(&app, &format!("sc_{name}"), &mut renderer, &mut quality);
         }
         println!("showcase: {} shots", shots_taken(&out));
+        return;
+    }
+    // `--town`: one view of each kind of place in town (Main Street, the square, a side street, the gas station...),
+    // for checking the layout against the real thing
+    if args.iter().any(|a| a == "--town") {
+        use crate::town::{self, Kind};
+        app.settings.warning_seen = true;
+        app.profile.tutorial_done = true;
+        app.new_run();
+        app.run.clock = 200.0;
+        // the buildings, not the game: no HUD, and the stashes (topped up every tick) parked under the ground
+        app.hide_hud = true;
+        for _ in 0..60 {
+            frame(&mut app, &raw);
+        }
+        let blocks = app.world.town.blocks.clone();
+        let first = |want: Kind| blocks.iter().find(|(_, k)| *k == want).map(|(r, _)| *r);
+        let mid = |r: [f32; 4]| Vec3::new((r[0] + r[2]) * 0.5, 0.0, (r[1] + r[3]) * 0.5);
+        let (mz, mw) = town::road_z(town::MAIN);
+        let eye_h = 1.7 + town::CURB;
+        let mut views: Vec<(&str, Vec3, Vec3)> = Vec::new();
+        views.push(("aerial", Vec3::new(-town::HALF_X - 70.0, 150.0, town::HALF_Z + 70.0), Vec3::new(15.0, 0.0, -15.0)));
+        if let Some(r) = first(Kind::Down) {
+            // Main Street from the north sidewalk at the west end of downtown
+            let eye = Vec3::new(r[0] - 1.0, eye_h, mz - mw * 0.5 - 2.5);
+            views.push(("main_street", eye, eye + Vec3::new(30.0, -1.2, 5.0)));
+            views.push(("main_high", Vec3::new(r[0] - 6.0, 14.0, mz + 2.0), Vec3::new(r[2], 2.0, mz - 6.0)));
+        }
+        if let Some(r) = first(Kind::Plaza) {
+            let c = mid(r);
+            views.push(("town_hall", Vec3::new(c.x - 9.0, 2.4, r[1] + 1.5), Vec3::new(c.x, 6.0, r[3] - 12.0)));
+        }
+        if let Some(r) = first(Kind::Res) {
+            let c = mid(r);
+            let eye = Vec3::new(r[0] + 4.0, 1.7, r[3] + 2.2);
+            views.push(("side_street", eye, eye + Vec3::new(30.0, -0.8, -5.0)));
+            views.push(("houses", Vec3::new(c.x - 9.0, 3.2, r[1] - 3.0), Vec3::new(c.x + 2.0, 2.2, r[1] + 14.0)));
+        }
+        if let Some(r) = first(Kind::Gas) {
+            views.push(("gas", Vec3::new(r[2] + 6.0, 3.0, r[3] + 7.0), Vec3::new(r[2] - 17.0, 2.0, r[3] - 15.0)));
+        }
+        if let Some(r) = first(Kind::Motel) {
+            views.push(("motel", Vec3::new(r[0] + 34.0, 2.4, r[1] + 30.0), Vec3::new(r[0] + 16.0, 2.2, r[1] + 6.0)));
+        }
+        if let Some(r) = first(Kind::Trailer) {
+            let c = mid(r);
+            views.push(("trailers", Vec3::new(c.x + 3.0, 7.0, r[3] + 7.0), Vec3::new(c.x, 0.0, r[1] + 22.0)));
+        }
+        if let Some(r) = first(Kind::Civic) {
+            let c = mid(r);
+            views.push(("civic", Vec3::new(c.x + 2.0, 3.0, r[3] + 9.0), Vec3::new(c.x, 4.0, r[3] - 14.0)));
+        }
+        if let Some(r) = first(Kind::Park) {
+            let c = mid(r);
+            views.push(("park", Vec3::new(r[2] - 1.0, 3.5, r[1] + 1.0), Vec3::new(c.x - 4.0, 2.0, c.z + 6.0)));
+        }
+        if let Some(r) = first(Kind::Constr) {
+            let c = mid(r);
+            views.push(("construction", Vec3::new(r[0] - 6.0, 9.0, r[3] + 10.0), Vec3::new(c.x, 7.0, c.z)));
+        }
+        if let Some(r) = first(Kind::Tower) {
+            views.push(("tower", Vec3::new(r[0] - 4.0, eye_h, r[1] - 12.0), Vec3::new(r[0] + 15.0, 8.0, r[1] + 10.0)));
+        }
+        views.push(("outskirts", Vec3::new(30.0, 6.0, -town::HALF_Z + 3.0), Vec3::new(60.0, 14.0, -town::HALF_Z - 40.0)));
+        for (name, eye, target) in views {
+            app.camera_override = Some((eye, target));
+            for _ in 0..20 {
+                frame(&mut app, &raw);
+            }
+            for st in &mut app.run.stashes {
+                st.pos.y = -50.0;
+            }
+            frame(&mut app, &raw);
+            shoot(&app, &format!("tw_{name}"), &mut renderer, &mut quality);
+        }
+        println!("town: {} shots", shots_taken(&out));
+        for ((name, ms), d) in shots.iter().zip(&drawn) {
+            println!(
+                "  {name}: {ms:.0} ms; scenery drawn: camera {}, shadow {}, mirror {} of {}; {} other items; {} draw calls; triangles: scenery {:.2} M, other {:.2} M",
+                d.passes[0],
+                d.passes[1],
+                d.passes[2],
+                d.total,
+                d.items,
+                d.calls,
+                d.tris[0] as f64 / 1e6,
+                d.tris[1] as f64 / 1e6
+            );
+        }
         return;
     }
     if args.iter().any(|a| a == "--boom") {
@@ -1181,6 +1285,23 @@ pub fn main(args: &[String]) {
     if !shots.is_empty() {
         let avg = shots.iter().map(|s| s.1).sum::<f32>() / shots.len() as f32;
         let _ = writeln!(report, "screenshots: {} (render+readback {:.0} ms each on this machine's software GPU)", shots.len(), avg);
+    }
+    if let Some(total) = drawn.first().map(|d| d.total) {
+        let mean = |k: usize| drawn.iter().map(|d| d.passes[k] as f32).sum::<f32>() / drawn.len() as f32;
+        let share = |k: usize| 100.0 * mean(k) / total.max(1) as f32;
+        let _ = writeln!(
+            report,
+            "scenery drawn per shot, of {total} pieces: camera {:.0} ({:.0}%), sun's shadow map {:.0} ({:.0}%), mirror {:.0} ({:.0}%); {:.0} draw calls and {:.2} M triangles a frame ({:.2} M of them the scenery's)",
+            mean(0),
+            share(0),
+            mean(1),
+            share(1),
+            mean(2),
+            share(2),
+            drawn.iter().map(|d| d.calls as f32).sum::<f32>() / drawn.len() as f32,
+            drawn.iter().map(|d| (d.tris[0] + d.tris[1]) as f32).sum::<f32>() / drawn.len() as f32 / 1e6,
+            drawn.iter().map(|d| d.tris[0] as f32).sum::<f32>() / drawn.len() as f32 / 1e6
+        );
     }
     let tl = brain.tally;
     let _ = writeln!(

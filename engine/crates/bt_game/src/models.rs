@@ -8,13 +8,14 @@
 //! crown, so the canopy shades as one soft mass, darker inside (ambient occlusion baked into the vertices). The wind
 //! weights grow with height, so trunks stand and crowns sway.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::sync::OnceLock;
 
 use bt_engine::mesh::{MeshData, Sway, perpendicular};
 use bt_engine::physics::{Quat, Vec3};
 use bt_engine::render::Pattern;
 use bt_engine::rng::Rng;
+use glam::Vec2;
 
 const GOLDEN: f32 = 2.399_963; // radians: 137.5 degrees
 
@@ -185,6 +186,7 @@ pub const BUSH: usize = 5;
 struct Library {
     meshes: Vec<MeshData>,
     plants: Vec<Plant>,
+    octagon: u16,
 }
 
 fn build() -> Library {
@@ -210,7 +212,19 @@ fn build() -> Library {
             crown_r: sp.crown_r,
         });
     }
-    Library { meshes, plants }
+    // a flat octagon, 1 m across the flats and 1 m thick (scaled down for sign faces)
+    let r = 0.5 / (PI / 8.0).cos();
+    let outline: Vec<Vec2> = (0..8)
+        .map(|k| {
+            let a = PI / 8.0 + k as f32 * PI / 4.0;
+            Vec2::new(a.cos() * r, a.sin() * r)
+        })
+        .collect();
+    let mut oct = MeshData::new();
+    oct.extrude(&outline, -0.5, 0.5, 0.3, Sway::default());
+    meshes.push(oct);
+    let octagon = (meshes.len() - 1) as u16;
+    Library { meshes, plants, octagon }
 }
 
 fn lib() -> &'static Library {
@@ -221,6 +235,11 @@ fn lib() -> &'static Library {
 /// Every model, in `Shape::Mesh` order: hand this to `Renderer::set_meshes`.
 pub fn library() -> &'static [MeshData] {
     &lib().meshes
+}
+
+/// The flat octagon mesh (stop signs): 1 m across the flats, faces along ±z.
+pub fn octagon() -> u16 {
+    lib().octagon
 }
 
 pub fn plant(kind: usize) -> &'static Plant {
@@ -290,7 +309,13 @@ impl Grower<'_> {
             p += d * (len / segs as f32);
             path.push((p, (r0 * (1.0 - 0.8 * t)).max(0.012)));
         }
-        let sides = if r0 > 0.08 { 8 } else if r0 > 0.035 { 6 } else { 4 };
+        let sides = if r0 > 0.08 {
+            8
+        } else if r0 > 0.035 {
+            6
+        } else {
+            4
+        };
         let sways: Vec<Sway> = path.iter().map(|q| self.sway(q.0)).collect();
         self.wood.tube(&path, sides, 1.1, false, |i, _| sways[i]);
         path
@@ -434,7 +459,12 @@ impl Grower<'_> {
         let right = (right - up * right.dot(up)).normalize_or(perpendicular(up));
         let centre = stem + up * (h * 0.46);
         let plane = right.cross(up);
-        let corners = [centre - right * (w * 0.5) - up * (h * 0.5), centre + right * (w * 0.5) - up * (h * 0.5), centre + right * (w * 0.5) + up * (h * 0.5), centre - right * (w * 0.5) + up * (h * 0.5)];
+        let corners = [
+            centre - right * (w * 0.5) - up * (h * 0.5),
+            centre + right * (w * 0.5) - up * (h * 0.5),
+            centre + right * (w * 0.5) + up * (h * 0.5),
+            centre - right * (w * 0.5) + up * (h * 0.5),
+        ];
         let mut normals = [Vec3::Y; 4];
         let mut sway = [Sway::default(); 4];
         for (k, c) in corners.iter().enumerate() {

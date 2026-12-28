@@ -8,9 +8,11 @@ use crate::physics::Vec3;
 /// The mask's alpha for grass; litter is `LITTER + centimetres of height` (up to 191); 0 grows nothing.
 pub(super) const GRASS: u8 = 255;
 pub(super) const LITTER: u8 = 64;
-/// Metres per texel at most, and the widest the mask gets.
+/// Metres per texel at the finest, the most texels on a side, and the widest the mask gets. A town wider than
+/// 320 m gets coarser texels rather than a bigger texture.
 const TEXEL: f32 = 0.25;
-const MAX_SIDE: f32 = 256.0;
+const MAX_TEXELS: f32 = 1280.0;
+const MAX_SIDE: f32 = 420.0;
 
 pub(super) struct GroundMask {
     /// World x and z of texel (0, 0)'s corner.
@@ -56,8 +58,9 @@ impl GroundMask {
         // the town plus a margin of the fields around it
         let side = ((paved[2] - paved[0]).max(paved[3] - paved[1]) + 80.0).min(MAX_SIDE);
         let center = [(paved[0] + paved[2]) * 0.5, (paved[1] + paved[3]) * 0.5];
-        let size = (side / TEXEL).ceil() as u32;
-        let origin = [center[0] - size as f32 * TEXEL * 0.5, center[1] - size as f32 * TEXEL * 0.5];
+        let texel = (side / MAX_TEXELS).max(TEXEL);
+        let size = (side / texel).ceil() as u32;
+        let origin = [center[0] - size as f32 * texel * 0.5, center[1] - size as f32 * texel * 0.5];
         on_ground.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut texels = vec![0u8; (size * size * 4) as usize];
         let n = size as i32;
@@ -71,19 +74,15 @@ impl GroundMask {
             let inv = it.rotation.inverse();
             let half = it.scale * 0.5;
             let round = matches!(it.shape, Shape::Ball | Shape::Cylinder | Shape::Cone);
-            let x0 = (((b[0] - origin[0]) / TEXEL).floor() as i32).max(0);
-            let z0 = (((b[1] - origin[1]) / TEXEL).floor() as i32).max(0);
-            let x1 = (((b[2] - origin[0]) / TEXEL).ceil() as i32).min(n);
-            let z1 = (((b[3] - origin[1]) / TEXEL).ceil() as i32).min(n);
+            let x0 = (((b[0] - origin[0]) / texel).floor() as i32).max(0);
+            let z0 = (((b[1] - origin[1]) / texel).floor() as i32).max(0);
+            let x1 = (((b[2] - origin[0]) / texel).ceil() as i32).min(n);
+            let z1 = (((b[3] - origin[1]) / texel).ceil() as i32).min(n);
             for z in z0..z1 {
                 for x in x0..x1 {
-                    let p = Vec3::new(origin[0] + (x as f32 + 0.5) * TEXEL, it.position.y, origin[1] + (z as f32 + 0.5) * TEXEL);
+                    let p = Vec3::new(origin[0] + (x as f32 + 0.5) * texel, it.position.y, origin[1] + (z as f32 + 0.5) * texel);
                     let l = inv * (p - it.position);
-                    let inside = if round {
-                        (l.x / half.x).powi(2) + (l.z / half.z).powi(2) <= 1.0
-                    } else {
-                        l.x.abs() <= half.x && l.z.abs() <= half.z
-                    };
+                    let inside = if round { (l.x / half.x).powi(2) + (l.z / half.z).powi(2) <= 1.0 } else { l.x.abs() <= half.x && l.z.abs() <= half.z };
                     if inside {
                         let o = ((z * n + x) * 4) as usize;
                         texels[o..o + 4].copy_from_slice(&color);
@@ -91,7 +90,7 @@ impl GroundMask {
                 }
             }
         }
-        Self { origin, texel: TEXEL, size, texels }
+        Self { origin, texel, size, texels }
     }
 
     /// What grows at a world point (the mask's alpha), for tests.

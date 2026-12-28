@@ -42,10 +42,10 @@ the download's progress; a browser with WebGL2 turned off gets a message saying 
 | Physics | `bt_engine/src/physics.rs` | Rapier 0.36 at a fixed 60 Hz, real gravity, and the impulse of every hit, so the game can tell how hard things collide |
 | Active ragdoll | `bt_engine/src/ragdoll.rs` | A 75 kg body of 11 parts with joints limited the way human joints are; segment masses from Winter's anthropometry tables |
 | Breakable buildings | `bt_engine/src/destruct.rs`, `bt_game/src/world.rs` | Walls of panels (wood, glass, brick) that break when a hit's energy (E = J²/2m) reaches their strength; unsupported panels and roofs fall. Condemned buildings come down from props, blasts and JUGGERNAUT, never from the player's body |
-| Renderer | `bt_engine/src/render.rs`, `*.wgsl` | wgpu 30 on Vulkan, Metal, DX12 and WebGL2: instanced shapes, triplanar textures, a sun with soft shadows, point lights, fog, soft smoke, an interface layer |
+| Renderer | `bt_engine/src/render.rs`, `*.wgsl` | wgpu 30 on Vulkan, Metal, DX12 and WebGL2: instanced shapes, triplanar textures, a sun with soft shadows, point lights, fog, soft smoke, an interface layer. Everything is kept in 48 m squares, and each pass (camera, shadow map, ground reflection) draws only the squares it can see |
 | Walking grid | `bt_engine/src/nav.rs` | A 0.5 m grid with A*, partial routes when a search runs out of budget, parked cars stamped as obstacles, doorways cut as wide as the door |
 | Interface, sound | `bt_engine/src/ui.rs`, `audio.rs`, `bt_game/src/hud.rs`, `menu.rs`, `sound.rs` | Text from one bundled font; a synth with music (94 BPM), effects, ambience and a peak limiter, metered to BS.1770 |
-| The town | `bt_game/src/town.rs` | A 4 x 4 grid of blocks: houses with interiors, downtown, a trailer park, the Gas 'n' Go, the plaza, a park, the tower lobby, a construction site, a water tower; five condemned structures |
+| The town | `bt_game/src/town.rs`, `town/*.rs` | A county-seat town on a real street grid ([`docs/TOWN_PLAN.md`](../docs/TOWN_PLAN.md)): 16 blocks of 56 m, 10 m streets and an 18 m Main Street with angle parking. Two-part commercial blocks downtown, a town hall on the square, ranch, Cape Cod, bungalow and gable-front houses on 55 × 82 ft lots, a fire station, a post office, a park, a gas station, a motel, a trailer park, an office tower, a building site, the railroad and a grain elevator; five condemned structures |
 | People and cops | `bt_game/src/people.rs` | Walkers on routes and residents at home who stop, stare, talk, flee and get knocked down; witnesses who phone it in; cops who chase, ambush and bust you, then walk away out of sight when called off |
 | Run rules | `bt_game/src/run.rs` | The brief's numbers: a 30 s clock capped at 240 s, busts (-10 s, -25% of dollas), combos to x4, +5 s per 3,000 chaos, tolerance, comedown, the shakes, nine made-up substances, golden, laced and mercy stashes, feats, dailies, the chrome bank |
 | Player | `bt_game/src/player.rs` | Kinematic controller, jump, double jump and flight, tackle, grab and throw, flop, first person |
@@ -82,7 +82,10 @@ Final review, 11 December 2026, on a 4-core cloud machine with no GPU (Mesa llvm
 ./target/release/borrowed_time --bot out/ --secs 240 --seed 7
 ```
 
-Writes `out/report.txt`, `out/metrics.csv` and about 30 screenshots. Flags: `--size WxH`, `--no-render` (no
+Writes `out/report.txt`, `out/metrics.csv` and about 30 screenshots, and reports what the renderer drew (scenery
+per pass, draw calls, triangles). `--town` instead takes one shot of each kind of place in town (Main Street, the
+square, a side street, the gas station, the motel and so on) with per-view draw counts, and `--showcase` five fixed
+views. Flags: `--size WxH`, `--no-render` (no
 screenshots), `--no-routes` (steer straight instead of following the walking grid), `--no-rubble` (no roof and rubble
 knockdowns), `--touch` and `--hud` (staged interface shots), `--boom` (a propane tank filmed at fixed times).
 
@@ -124,4 +127,5 @@ Zlib, BSD, ISC, Unlicense; one offers LGPL as a third choice next to MIT and Apa
 ## Not verified, and next
 
 - Measured on a software GPU and in desktop Chromium; not yet on real phones or GPUs.
-- From the roadmap, still to do: more detailed people and car models, a map five times the size, new events.
+- From the roadmap, still to do: more detailed people and car models, new events. The town is now about 3.1 times its
+  old area, on a real street grid, with the culling the bigger map needed.

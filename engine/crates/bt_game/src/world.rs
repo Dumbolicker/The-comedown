@@ -74,6 +74,8 @@ pub struct Prop {
 
 pub struct WallRt {
     pub wall: Wall,
+    /// What the wall was built from: its trim is drawn on each panel at the panel's pose.
+    pub spec: town::WallSpec,
     pub color: [f32; 4],
     pub pattern: Pattern,
     /// Per panel: seconds of burning left (> 0), burnt out (< 0) or not burning (0).
@@ -346,7 +348,7 @@ impl World {
                     owners.insert(p.collider, Owner::Panel(si, wi));
                 }
                 let n = wall.panels.len();
-                walls.push(WallRt { wall, color: ws.color, pattern: ws.pattern, fire: vec![0.0; n] });
+                walls.push(WallRt { wall, spec: ws.clone(), color: ws.color, pattern: ws.pattern, fire: vec![0.0; n] });
             }
             let load = spec.load.map(|l| {
                 let collider = match l.shape {
@@ -1309,6 +1311,13 @@ impl World {
                             .emit(if fire > 0.0 { 0.6 } else { 0.0 })
                             .rough(if glass { 0.04 } else { 0.65 }),
                     );
+                    let first = items.len();
+                    town::dress_panel(&w.spec, p.col, p.row, pos, rot, items);
+                    if fire != 0.0 {
+                        for it in &mut items[first..] {
+                            it.color = darker(it.color, if fire > 0.0 { 0.5 } else { 0.25 });
+                        }
+                    }
                 }
             }
             if let Some(l) = &st.load {
@@ -1318,6 +1327,15 @@ impl World {
                 let (pos, rot) = self.physics.pose(l.body);
                 let _ = si;
                 items.push(DrawItem::new(l.spec.shape, pos, rot, l.spec.size, l.spec.color).pattern(l.spec.pattern));
+                // its trim (shingles, fascia, gutters, a catwalk) rides along in the load's frame
+                if let Some(d) = l.spec.decor.and_then(|i| self.town.decor.get(i)) {
+                    for it in d {
+                        let mut x = *it;
+                        x.position = pos + rot * it.position;
+                        x.rotation = rot * it.rotation;
+                        items.push(x);
+                    }
+                }
                 if st.kind == StructKind::WaterTower {
                     // a band and a little cap so it reads as a tank
                     items.push(
