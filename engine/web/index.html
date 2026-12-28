@@ -95,7 +95,7 @@
   }
 
   const fail = (msg) => { loading.remove(); err.textContent = msg; err.style.display = "flex"; };
-  // the game draws with WebGL2: without it, say so now instead of downloading 5 MB that can't start
+  // the game draws with WebGL2: without it, say so now instead of downloading a game that can't start
   const webgl2 = (() => {
     try {
       const gl = document.createElement("canvas").getContext("webgl2");
